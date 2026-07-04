@@ -1,0 +1,73 @@
+algorithm: mappo
+experiment_name: mappo_mmm2_reference_mixed_commdrop_h64_vc1
+seed: 1
+cuda: true
+
+env:
+  name: smac
+  map_name: MMM2
+  difficulty: "7"
+  num_envs: 8
+  reward_scale: 1.0
+  obs_noise_std: 0.0
+  packet_drop_prob: 0.0
+  malicious_agent_prob: 0.2
+  malicious_obs_noise_scale: 0.1
+  malicious_obs_mode: add
+  noise_warmup_steps: 0
+  comm_noise_std: 0.0
+  comm_packet_drop_prob: 0.0
+  comm_malicious_agent_prob: 0.0
+  comm_malicious_noise_scale: 0.0
+  comm_malicious_mode: bernoulli
+  comm_malicious_fixed_agent_id: 0
+  comm_attack_enable: false
+  comm_attack_drop_prob: 0.0
+  comm_attack_stale_prob: 0.0
+  comm_attack_stale_steps: 1
+  comm_attack_scope: sender
+  critic_info_attack_enable: true
+  critic_info_attack_mode: ally_only
+  critic_info_drop_prob: 0.1
+  critic_info_stale_prob: 0.0
+  critic_info_stale_steps: 1
+
+model:
+  hidden_dim: 64
+
+train:
+  episode_length: 400
+  updates: 3125
+  lr: 0.0005
+  critic_lr: 0.0005
+  gain: 1
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_param: 0.2
+  ppo_epochs: 5
+  num_mini_batch: 2
+  entropy_coef: 0.01
+  value_loss_coef: 1.0
+  huber_delta: 10.0
+  data_chunk_length: 10
+  use_value_active_masks: false
+  use_policy_active_masks: true
+  use_proper_time_limits: false
+  use_linear_lr_decay: false
+  use_clipped_value_loss: true
+  use_huber_loss: true
+  use_max_grad_norm: true
+  use_gae: true
+  use_valuenorm: true
+  max_grad_norm: 10.0
+  log_interval: 1
+  save_interval: 250
+  eval_interval_updates: 25
+  eval_episodes: 32
+
+onpolicy:
+  algorithm_name: rmappo
+  env_name: StarCraft2
+  use_wandb: false
+  share_policy: true
+  use_centralized_V: true

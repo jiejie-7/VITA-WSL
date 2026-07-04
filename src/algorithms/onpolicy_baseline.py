@@ -32,6 +32,20 @@ def _as_float(value: Any, *, name: str) -> float:
         raise ValueError(f"Expected float for '{name}', got: {value!r}") from exc
 
 
+def _serialize_int_list(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        items = []
+        for item in value:
+            try:
+                items.append(str(int(item)))
+            except (TypeError, ValueError):
+                continue
+        return ",".join(items)
+    return str(value)
+
+
 def _flag_store_false(args: List[str], flag: str, desired: bool) -> None:
     """on-policy uses many `action='store_false', default=True` flags.
 
@@ -532,6 +546,17 @@ def run_onpolicy_smac(cfg: Dict[str, Any], *, config_path: Path, run_dir: Path) 
     os.environ["ONPOLICY_COMM_MALICIOUS_NOISE_SCALE"] = str(float(env_cfg.get("comm_malicious_noise_scale", 3.0)))
     os.environ["ONPOLICY_COMM_MALICIOUS_MODE"] = str(env_cfg.get("comm_malicious_mode", "bernoulli"))
     os.environ["ONPOLICY_COMM_MALICIOUS_FIXED_AGENT_ID"] = str(int(env_cfg.get("comm_malicious_fixed_agent_id", 0)))
+    os.environ["ONPOLICY_COMM_ATTACK_ENABLE"] = str(bool(env_cfg.get("comm_attack_enable", False))).lower()
+    os.environ["ONPOLICY_COMM_ATTACK_DROP_PROB"] = str(float(env_cfg.get("comm_attack_drop_prob", 0.0)))
+    os.environ["ONPOLICY_COMM_ATTACK_STALE_PROB"] = str(float(env_cfg.get("comm_attack_stale_prob", 0.0)))
+    os.environ["ONPOLICY_COMM_ATTACK_STALE_STEPS"] = str(int(env_cfg.get("comm_attack_stale_steps", 1)))
+    os.environ["ONPOLICY_COMM_ATTACK_SCOPE"] = str(env_cfg.get("comm_attack_scope", "sender"))
+    os.environ["ONPOLICY_CRITIC_INFO_ATTACK_ENABLE"] = str(bool(env_cfg.get("critic_info_attack_enable", False))).lower()
+    os.environ["ONPOLICY_CRITIC_INFO_ATTACK_MODE"] = str(env_cfg.get("critic_info_attack_mode", "full"))
+    os.environ["ONPOLICY_CRITIC_INFO_DROP_PROB"] = str(float(env_cfg.get("critic_info_drop_prob", 0.0)))
+    os.environ["ONPOLICY_CRITIC_INFO_STALE_PROB"] = str(float(env_cfg.get("critic_info_stale_prob", 0.0)))
+    os.environ["ONPOLICY_CRITIC_INFO_STALE_STEPS"] = str(int(env_cfg.get("critic_info_stale_steps", 1)))
+    os.environ["ONPOLICY_CRITIC_INFO_STALE_STEPS_CHOICES"] = _serialize_int_list(env_cfg.get("critic_info_stale_steps_choices"))
     os.environ["ONPOLICY_REWARD_MULT"] = str(float(env_cfg.get("reward_scale", 1.0)))
 
     args = build_onpolicy_smac_args(cfg, config_path=config_path)
@@ -562,6 +587,17 @@ def run_onpolicy_football(cfg: Dict[str, Any], *, config_path: Path, run_dir: Pa
     os.environ["ONPOLICY_COMM_MALICIOUS_NOISE_SCALE"] = str(float(env_cfg.get("comm_malicious_noise_scale", 3.0)))
     os.environ["ONPOLICY_COMM_MALICIOUS_MODE"] = str(env_cfg.get("comm_malicious_mode", "bernoulli"))
     os.environ["ONPOLICY_COMM_MALICIOUS_FIXED_AGENT_ID"] = str(int(env_cfg.get("comm_malicious_fixed_agent_id", 0)))
+    os.environ["ONPOLICY_COMM_ATTACK_ENABLE"] = str(bool(env_cfg.get("comm_attack_enable", False))).lower()
+    os.environ["ONPOLICY_COMM_ATTACK_DROP_PROB"] = str(float(env_cfg.get("comm_attack_drop_prob", 0.0)))
+    os.environ["ONPOLICY_COMM_ATTACK_STALE_PROB"] = str(float(env_cfg.get("comm_attack_stale_prob", 0.0)))
+    os.environ["ONPOLICY_COMM_ATTACK_STALE_STEPS"] = str(int(env_cfg.get("comm_attack_stale_steps", 1)))
+    os.environ["ONPOLICY_COMM_ATTACK_SCOPE"] = str(env_cfg.get("comm_attack_scope", "sender"))
+    os.environ["ONPOLICY_CRITIC_INFO_ATTACK_ENABLE"] = str(bool(env_cfg.get("critic_info_attack_enable", False))).lower()
+    os.environ["ONPOLICY_CRITIC_INFO_ATTACK_MODE"] = str(env_cfg.get("critic_info_attack_mode", "full"))
+    os.environ["ONPOLICY_CRITIC_INFO_DROP_PROB"] = str(float(env_cfg.get("critic_info_drop_prob", 0.0)))
+    os.environ["ONPOLICY_CRITIC_INFO_STALE_PROB"] = str(float(env_cfg.get("critic_info_stale_prob", 0.0)))
+    os.environ["ONPOLICY_CRITIC_INFO_STALE_STEPS"] = str(int(env_cfg.get("critic_info_stale_steps", 1)))
+    os.environ["ONPOLICY_CRITIC_INFO_STALE_STEPS_CHOICES"] = _serialize_int_list(env_cfg.get("critic_info_stale_steps_choices"))
     os.environ["ONPOLICY_REWARD_MULT"] = str(float(env_cfg.get("reward_scale", 1.0)))
 
     args = build_onpolicy_football_args(cfg, config_path=config_path)

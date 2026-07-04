@@ -44,6 +44,13 @@ def _comm_schedule_coeff(elapsed: int, stage_one: int, stage_two: int) -> float:
     return min(1.0, max(base, 0.5) + 0.5 * (extra / float(stage_two)))
 
 
+def _scalar_metric(value: torch.Tensor | float | int, *, device: Optional[torch.device] = None) -> torch.Tensor:
+    tensor = value if isinstance(value, torch.Tensor) else torch.as_tensor(value, device=device)
+    if tensor.numel() == 0:
+        return torch.zeros((), device=device or tensor.device, dtype=tensor.dtype if tensor.is_floating_point() else torch.float32)
+    return tensor.reshape(-1).mean()
+
+
 class R_VITAPolicy:
     """VITA policy wrapper compatible with the on-policy runner/buffer.
 
@@ -442,6 +449,20 @@ class R_VITAPolicy:
                 "comm_enabled": float(eval_out["comm_enabled"].item()),
                 "comm_malicious_ratio": float(eval_out["comm_malicious_ratio"].item()),
                 "trust_malicious_gap": float(eval_out["trust_malicious_gap"].item()),
+                "malicious_acc": float(eval_out["malicious_acc"].item()),
+                "malicious_precision": float(eval_out["malicious_precision"].item()),
+                "malicious_recall": float(eval_out["malicious_recall"].item()),
+                "malicious_f1": float(eval_out["malicious_f1"].item()),
+                "malicious_pred_pos_rate": float(eval_out["malicious_pred_pos_rate"].item()),
+                "malicious_target_pos_rate": float(eval_out["malicious_target_pos_rate"].item()),
+                "kept_malicious_ratio": float(eval_out["kept_malicious_ratio"].item()),
+                "dropped_malicious_ratio": float(eval_out["dropped_malicious_ratio"].item()),
+                "malicious_keep_ratio": float(eval_out["malicious_keep_ratio"].item()),
+                "clean_keep_ratio": float(eval_out["clean_keep_ratio"].item()),
+                "kept_utility_target_mean": float(eval_out["kept_utility_target_mean"].item()),
+                "dropped_utility_target_mean": float(eval_out["dropped_utility_target_mean"].item()),
+                "useful_keep_ratio": float(eval_out["useful_keep_ratio"].item()),
+                "useless_keep_ratio": float(eval_out["useless_keep_ratio"].item()),
                 "consistency_score_mean": float(eval_out["consistency_score_mean"].item()),
                 "consistency_score_mal": float(eval_out["consistency_score_mal"].item()),
                 "consistency_score_clean": float(eval_out["consistency_score_clean"].item()),
@@ -506,6 +527,20 @@ class R_VITAPolicy:
         comm_kept_neighbors_list = []
         comm_malicious_ratio_list = []
         trust_malicious_gap_list = []
+        malicious_acc_list = []
+        malicious_precision_list = []
+        malicious_recall_list = []
+        malicious_f1_list = []
+        malicious_pred_pos_rate_list = []
+        malicious_target_pos_rate_list = []
+        kept_malicious_ratio_list = []
+        dropped_malicious_ratio_list = []
+        malicious_keep_ratio_list = []
+        clean_keep_ratio_list = []
+        kept_utility_target_mean_list = []
+        dropped_utility_target_mean_list = []
+        useful_keep_ratio_list = []
+        useless_keep_ratio_list = []
         consistency_score_mean_list = []
         consistency_score_mal_list = []
         consistency_score_clean_list = []
@@ -543,38 +578,52 @@ class R_VITAPolicy:
             log_probs_list.append(eval_out["log_probs"])
             entropy_list.append(eval_out["entropy"])
             values_list.append(eval_out["values"])
-            kl_list.append(eval_out["kl_loss"])
-            trust_list.append(eval_out["trust_loss"])
-            vib_consistency_list.append(eval_out["vib_consistency_loss"])
-            belief_prior_list.append(eval_out["belief_prior_loss"])
-            kl_raw_list.append(eval_out["kl_raw"])
-            vib_consistency_raw_list.append(eval_out["vib_consistency_raw"])
-            belief_error_list.append(eval_out["belief_error"])
-            belief_self_conf_list.append(eval_out["belief_self_conf"])
-            belief_comm_conf_list.append(eval_out["belief_comm_conf"])
-            route_w_self_list.append(eval_out["route_w_self"])
-            route_w_social_list.append(eval_out["route_w_social"])
-            route_w_prior_list.append(eval_out["route_w_prior"])
-            trust_mean_list.append(eval_out["trust_score_mean"])
-            trust_p10_list.append(eval_out["trust_score_p10"])
-            trust_p50_list.append(eval_out["trust_score_p50"])
-            trust_p90_list.append(eval_out["trust_score_p90"])
-            trust_gate_ratio_list.append(eval_out["trust_gate_ratio"])
-            comm_valid_neighbors_list.append(eval_out["comm_valid_neighbors"])
-            comm_kept_neighbors_list.append(eval_out["comm_kept_neighbors"])
-            comm_malicious_ratio_list.append(eval_out["comm_malicious_ratio"])
-            trust_malicious_gap_list.append(eval_out["trust_malicious_gap"])
-            consistency_score_mean_list.append(eval_out["consistency_score_mean"])
-            consistency_score_mal_list.append(eval_out["consistency_score_mal"])
-            consistency_score_clean_list.append(eval_out["consistency_score_clean"])
-            consistency_malicious_gap_list.append(eval_out["consistency_malicious_gap"])
-            residual_gate_mean_list.append(eval_out["residual_gate_mean"])
-            residual_gate_max_list.append(eval_out["residual_gate_max"])
-            residual_comm_ratio_list.append(eval_out["residual_comm_ratio"])
+            kl_list.append(_scalar_metric(eval_out["kl_loss"], device=self.device))
+            trust_list.append(_scalar_metric(eval_out["trust_loss"], device=self.device))
+            vib_consistency_list.append(_scalar_metric(eval_out["vib_consistency_loss"], device=self.device))
+            belief_prior_list.append(_scalar_metric(eval_out["belief_prior_loss"], device=self.device))
+            kl_raw_list.append(_scalar_metric(eval_out["kl_raw"], device=self.device))
+            vib_consistency_raw_list.append(_scalar_metric(eval_out["vib_consistency_raw"], device=self.device))
+            belief_error_list.append(_scalar_metric(eval_out["belief_error"], device=self.device))
+            belief_self_conf_list.append(_scalar_metric(eval_out["belief_self_conf"], device=self.device))
+            belief_comm_conf_list.append(_scalar_metric(eval_out["belief_comm_conf"], device=self.device))
+            route_w_self_list.append(_scalar_metric(eval_out["route_w_self"], device=self.device))
+            route_w_social_list.append(_scalar_metric(eval_out["route_w_social"], device=self.device))
+            route_w_prior_list.append(_scalar_metric(eval_out["route_w_prior"], device=self.device))
+            trust_mean_list.append(_scalar_metric(eval_out["trust_score_mean"], device=self.device))
+            trust_p10_list.append(_scalar_metric(eval_out["trust_score_p10"], device=self.device))
+            trust_p50_list.append(_scalar_metric(eval_out["trust_score_p50"], device=self.device))
+            trust_p90_list.append(_scalar_metric(eval_out["trust_score_p90"], device=self.device))
+            trust_gate_ratio_list.append(_scalar_metric(eval_out["trust_gate_ratio"], device=self.device))
+            comm_valid_neighbors_list.append(_scalar_metric(eval_out["comm_valid_neighbors"], device=self.device))
+            comm_kept_neighbors_list.append(_scalar_metric(eval_out["comm_kept_neighbors"], device=self.device))
+            comm_malicious_ratio_list.append(_scalar_metric(eval_out["comm_malicious_ratio"], device=self.device))
+            trust_malicious_gap_list.append(_scalar_metric(eval_out["trust_malicious_gap"], device=self.device))
+            malicious_acc_list.append(_scalar_metric(eval_out["malicious_acc"], device=self.device))
+            malicious_precision_list.append(_scalar_metric(eval_out["malicious_precision"], device=self.device))
+            malicious_recall_list.append(_scalar_metric(eval_out["malicious_recall"], device=self.device))
+            malicious_f1_list.append(_scalar_metric(eval_out["malicious_f1"], device=self.device))
+            malicious_pred_pos_rate_list.append(_scalar_metric(eval_out["malicious_pred_pos_rate"], device=self.device))
+            malicious_target_pos_rate_list.append(_scalar_metric(eval_out["malicious_target_pos_rate"], device=self.device))
+            kept_malicious_ratio_list.append(_scalar_metric(eval_out["kept_malicious_ratio"], device=self.device))
+            dropped_malicious_ratio_list.append(_scalar_metric(eval_out["dropped_malicious_ratio"], device=self.device))
+            malicious_keep_ratio_list.append(_scalar_metric(eval_out["malicious_keep_ratio"], device=self.device))
+            clean_keep_ratio_list.append(_scalar_metric(eval_out["clean_keep_ratio"], device=self.device))
+            kept_utility_target_mean_list.append(_scalar_metric(eval_out["kept_utility_target_mean"], device=self.device))
+            dropped_utility_target_mean_list.append(_scalar_metric(eval_out["dropped_utility_target_mean"], device=self.device))
+            useful_keep_ratio_list.append(_scalar_metric(eval_out["useful_keep_ratio"], device=self.device))
+            useless_keep_ratio_list.append(_scalar_metric(eval_out["useless_keep_ratio"], device=self.device))
+            consistency_score_mean_list.append(_scalar_metric(eval_out["consistency_score_mean"], device=self.device))
+            consistency_score_mal_list.append(_scalar_metric(eval_out["consistency_score_mal"], device=self.device))
+            consistency_score_clean_list.append(_scalar_metric(eval_out["consistency_score_clean"], device=self.device))
+            consistency_malicious_gap_list.append(_scalar_metric(eval_out["consistency_malicious_gap"], device=self.device))
+            residual_gate_mean_list.append(_scalar_metric(eval_out["residual_gate_mean"], device=self.device))
+            residual_gate_max_list.append(_scalar_metric(eval_out["residual_gate_max"], device=self.device))
+            residual_comm_ratio_list.append(_scalar_metric(eval_out["residual_comm_ratio"], device=self.device))
             if comm_strength is None:
-                comm_strength = eval_out["comm_strength"]
-                comm_enabled = eval_out["comm_enabled"]
-                trust_strength = eval_out["trust_strength"]
+                comm_strength = _scalar_metric(eval_out["comm_strength"], device=self.device)
+                comm_enabled = _scalar_metric(eval_out["comm_enabled"], device=self.device)
+                trust_strength = _scalar_metric(eval_out["trust_strength"], device=self.device)
             rnn_actor = eval_out["next_actor_state"]
             rnn_critic = eval_out["next_critic_state"]
 
@@ -598,17 +647,31 @@ class R_VITAPolicy:
         trust_score_p50 = torch.stack(trust_p50_list, dim=0).mean()
         trust_score_p90 = torch.stack(trust_p90_list, dim=0).mean()
         trust_gate_ratio = torch.stack(trust_gate_ratio_list, dim=0).mean()
-        comm_valid_neighbors = torch.stack(comm_valid_neighbors_list, dim=0).mean() if comm_valid_neighbors_list else torch.zeros(1, device=self.device)
-        comm_kept_neighbors = torch.stack(comm_kept_neighbors_list, dim=0).mean() if comm_kept_neighbors_list else torch.zeros(1, device=self.device)
-        comm_malicious_ratio = torch.stack(comm_malicious_ratio_list, dim=0).mean() if comm_malicious_ratio_list else torch.zeros(1, device=self.device)
-        trust_malicious_gap = torch.stack(trust_malicious_gap_list, dim=0).mean() if trust_malicious_gap_list else torch.zeros(1, device=self.device)
-        consistency_score_mean = torch.stack(consistency_score_mean_list, dim=0).mean() if consistency_score_mean_list else torch.zeros(1, device=self.device)
-        consistency_score_mal = torch.stack(consistency_score_mal_list, dim=0).mean() if consistency_score_mal_list else torch.zeros(1, device=self.device)
-        consistency_score_clean = torch.stack(consistency_score_clean_list, dim=0).mean() if consistency_score_clean_list else torch.zeros(1, device=self.device)
-        consistency_malicious_gap = torch.stack(consistency_malicious_gap_list, dim=0).mean() if consistency_malicious_gap_list else torch.zeros(1, device=self.device)
-        residual_gate_mean = torch.stack(residual_gate_mean_list, dim=0).mean() if residual_gate_mean_list else torch.zeros(1, device=self.device)
-        residual_gate_max = torch.stack(residual_gate_max_list, dim=0).mean() if residual_gate_max_list else torch.zeros(1, device=self.device)
-        residual_comm_ratio = torch.stack(residual_comm_ratio_list, dim=0).mean() if residual_comm_ratio_list else torch.zeros(1, device=self.device)
+        comm_valid_neighbors = torch.stack(comm_valid_neighbors_list, dim=0).mean() if comm_valid_neighbors_list else torch.zeros((), device=self.device)
+        comm_kept_neighbors = torch.stack(comm_kept_neighbors_list, dim=0).mean() if comm_kept_neighbors_list else torch.zeros((), device=self.device)
+        comm_malicious_ratio = torch.stack(comm_malicious_ratio_list, dim=0).mean() if comm_malicious_ratio_list else torch.zeros((), device=self.device)
+        trust_malicious_gap = torch.stack(trust_malicious_gap_list, dim=0).mean() if trust_malicious_gap_list else torch.zeros((), device=self.device)
+        malicious_acc = torch.stack(malicious_acc_list, dim=0).mean() if malicious_acc_list else torch.zeros((), device=self.device)
+        malicious_precision = torch.stack(malicious_precision_list, dim=0).mean() if malicious_precision_list else torch.zeros((), device=self.device)
+        malicious_recall = torch.stack(malicious_recall_list, dim=0).mean() if malicious_recall_list else torch.zeros((), device=self.device)
+        malicious_f1 = torch.stack(malicious_f1_list, dim=0).mean() if malicious_f1_list else torch.zeros((), device=self.device)
+        malicious_pred_pos_rate = torch.stack(malicious_pred_pos_rate_list, dim=0).mean() if malicious_pred_pos_rate_list else torch.zeros((), device=self.device)
+        malicious_target_pos_rate = torch.stack(malicious_target_pos_rate_list, dim=0).mean() if malicious_target_pos_rate_list else torch.zeros((), device=self.device)
+        kept_malicious_ratio = torch.stack(kept_malicious_ratio_list, dim=0).mean() if kept_malicious_ratio_list else torch.zeros((), device=self.device)
+        dropped_malicious_ratio = torch.stack(dropped_malicious_ratio_list, dim=0).mean() if dropped_malicious_ratio_list else torch.zeros((), device=self.device)
+        malicious_keep_ratio = torch.stack(malicious_keep_ratio_list, dim=0).mean() if malicious_keep_ratio_list else torch.zeros((), device=self.device)
+        clean_keep_ratio = torch.stack(clean_keep_ratio_list, dim=0).mean() if clean_keep_ratio_list else torch.zeros((), device=self.device)
+        kept_utility_target_mean = torch.stack(kept_utility_target_mean_list, dim=0).mean() if kept_utility_target_mean_list else torch.zeros((), device=self.device)
+        dropped_utility_target_mean = torch.stack(dropped_utility_target_mean_list, dim=0).mean() if dropped_utility_target_mean_list else torch.zeros((), device=self.device)
+        useful_keep_ratio = torch.stack(useful_keep_ratio_list, dim=0).mean() if useful_keep_ratio_list else torch.zeros((), device=self.device)
+        useless_keep_ratio = torch.stack(useless_keep_ratio_list, dim=0).mean() if useless_keep_ratio_list else torch.zeros((), device=self.device)
+        consistency_score_mean = torch.stack(consistency_score_mean_list, dim=0).mean() if consistency_score_mean_list else torch.zeros((), device=self.device)
+        consistency_score_mal = torch.stack(consistency_score_mal_list, dim=0).mean() if consistency_score_mal_list else torch.zeros((), device=self.device)
+        consistency_score_clean = torch.stack(consistency_score_clean_list, dim=0).mean() if consistency_score_clean_list else torch.zeros((), device=self.device)
+        consistency_malicious_gap = torch.stack(consistency_malicious_gap_list, dim=0).mean() if consistency_malicious_gap_list else torch.zeros((), device=self.device)
+        residual_gate_mean = torch.stack(residual_gate_mean_list, dim=0).mean() if residual_gate_mean_list else torch.zeros((), device=self.device)
+        residual_gate_max = torch.stack(residual_gate_max_list, dim=0).mean() if residual_gate_max_list else torch.zeros((), device=self.device)
+        residual_comm_ratio = torch.stack(residual_comm_ratio_list, dim=0).mean() if residual_comm_ratio_list else torch.zeros((), device=self.device)
         debug = {
             "kl_raw": float(kl_raw.item()),
             "vib_consistency_loss": float(vib_consistency_loss.item()),
@@ -639,6 +702,20 @@ class R_VITAPolicy:
             "residual_gate_mean": float(residual_gate_mean.item()),
             "residual_gate_max": float(residual_gate_max.item()),
             "residual_comm_ratio": float(residual_comm_ratio.item()),
+            "malicious_acc": float(malicious_acc.item()),
+            "malicious_precision": float(malicious_precision.item()),
+            "malicious_recall": float(malicious_recall.item()),
+            "malicious_f1": float(malicious_f1.item()),
+            "malicious_pred_pos_rate": float(malicious_pred_pos_rate.item()),
+            "malicious_target_pos_rate": float(malicious_target_pos_rate.item()),
+            "kept_malicious_ratio": float(kept_malicious_ratio.item()),
+            "dropped_malicious_ratio": float(dropped_malicious_ratio.item()),
+            "malicious_keep_ratio": float(malicious_keep_ratio.item()),
+            "clean_keep_ratio": float(clean_keep_ratio.item()),
+            "kept_utility_target_mean": float(kept_utility_target_mean.item()),
+            "dropped_utility_target_mean": float(dropped_utility_target_mean.item()),
+            "useful_keep_ratio": float(useful_keep_ratio.item()),
+            "useless_keep_ratio": float(useless_keep_ratio.item()),
         }
 
         if self._use_policy_active_masks and active_masks is not None:
@@ -696,7 +773,7 @@ class R_VITAPolicy:
         )
         if collect_debug:
             debug = {}
-            for key in ("edge_reliability", "edge_allocation", "edge_valid_mask"):
+            for key in ("edge_reliability", "edge_allocation", "edge_valid_mask", "edge_utility", "edge_malicious_prob"):
                 value = out.get(key)
                 if value is not None:
                     debug[key] = value.detach().cpu().numpy()

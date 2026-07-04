@@ -1,5 +1,7 @@
 import time
 import os
+import json
+from pathlib import Path
 import numpy as np
 from functools import reduce
 import torch
@@ -34,6 +36,13 @@ def _env_str(name: str, default: str) -> str:
     value = os.environ.get(name)
     return default if value is None else str(value)
 
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return bool(default)
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
 class SMACRunner(Runner):
     """Runner class to perform training, evaluation. and data collection for SMAC. See parent class for details."""
     def __init__(self, config):
@@ -49,6 +58,14 @@ class SMACRunner(Runner):
         self._vita_comm_malicious_fixed_agent_id = 0
         self._vita_comm_malicious_senders = None
         self._vita_latent_dim = 64
+        self._vita_comm_attack_enable = False
+        self._vita_comm_attack_drop_prob = 0.0
+        self._vita_comm_attack_stale_prob = 0.0
+        self._vita_comm_attack_stale_steps = 1
+        self._vita_comm_attack_scope = "sender"
+        self._vita_train_context_history = []
+        self._vita_eval_context_history = []
+        self._vita_best_eval_debug_score = -1.0
 
         if self._uses_neighbor_comm():
             seed = int(getattr(self.all_args, "seed", 0))
@@ -60,9 +77,86 @@ class SMACRunner(Runner):
             self._vita_comm_malicious_mode = _env_str("ONPOLICY_COMM_MALICIOUS_MODE", "bernoulli").strip().lower()
             self._vita_comm_malicious_fixed_agent_id = _env_int("ONPOLICY_COMM_MALICIOUS_FIXED_AGENT_ID", 0)
             self._vita_latent_dim = int(getattr(self.all_args, "vita_latent_dim", 64) or 64)
+            self._vita_comm_attack_enable = _env_bool("ONPOLICY_COMM_ATTACK_ENABLE", False)
+            self._vita_comm_attack_drop_prob = _env_float("ONPOLICY_COMM_ATTACK_DROP_PROB", 0.0)
+            self._vita_comm_attack_stale_prob = _env_float("ONPOLICY_COMM_ATTACK_STALE_PROB", 0.0)
+            self._vita_comm_attack_stale_steps = max(1, _env_int("ONPOLICY_COMM_ATTACK_STALE_STEPS", 1))
+            self._vita_comm_attack_scope = _env_str("ONPOLICY_COMM_ATTACK_SCOPE", "sender").strip().lower() or "sender"
 
     def _uses_neighbor_comm(self) -> bool:
         return self.algorithm_name in {"rvita", "rtarmac"}
+
+    def _uses_vita_eval_debug(self) -> bool:
+        return self.algorithm_name == "rvita"
+
+    def _vita_split_act_debug(self, debug_dict, n_envs: int):
+        if not debug_dict:
+            return None
+        total = int(n_envs) * int(self.num_agents)
+        out = {}
+        for key, value in debug_dict.items():
+            arr = np.asarray(value)
+            if arr.ndim < 1 or arr.shape[0] != total:
+                continue
+            out[key] = arr.reshape(n_envs, self.num_agents, *arr.shape[1:])
+        return out or None
+
+    def _vita_masked_edge_mean(self, values, valid):
+        values = np.asarray(values, dtype=np.float32)
+        valid = np.asarray(valid, dtype=np.float32)
+        if values.shape != valid.shape:
+            return None
+        denom = np.maximum(valid.sum(axis=0), 1e-6)
+        return (values * valid).sum(axis=0) / denom
+
+    def _vita_save_eval_debug_episode(
+        self,
+        debug_steps,
+        total_num_steps: int,
+        eval_episode_idx: int,
+        won: bool,
+        eval_win_rate: float,
+        *,
+        tag: str,
+    ):
+        if not debug_steps:
+            return None
+
+        arrays = {}
+        keys = sorted({key for step in debug_steps for key in step.keys()})
+        for key in keys:
+            arrays[key] = np.stack([np.asarray(step[key]) for step in debug_steps], axis=0)
+
+        debug_dir = Path(self.run_dir) / "eval_debug"
+        debug_dir.mkdir(parents=True, exist_ok=True)
+
+        npz_path = debug_dir / f"{tag}_eval_debug.npz"
+        np.savez_compressed(npz_path, **arrays)
+
+        valid = arrays.get("edge_valid_mask")
+        summary = {
+            "tag": str(tag),
+            "update": int(total_num_steps // (self.episode_length * self.n_rollout_threads)),
+            "total_env_steps": int(total_num_steps),
+            "eval_episode_idx": int(eval_episode_idx),
+            "won": bool(won),
+            "eval_win_rate": float(eval_win_rate),
+            "num_steps": int(len(debug_steps)),
+            "keys": list(arrays.keys()),
+            "npz_path": str(npz_path),
+        }
+        if valid is not None:
+            valid_rate = np.asarray(valid, dtype=np.float32).mean(axis=0)
+            summary["edge_valid_rate"] = valid_rate.squeeze(-1).tolist() if valid_rate.ndim >= 3 else valid_rate.tolist()
+            for key in ("edge_reliability", "edge_allocation", "edge_utility", "edge_malicious_prob"):
+                if key in arrays:
+                    masked = self._vita_masked_edge_mean(arrays[key], valid)
+                    if masked is not None:
+                        summary[f"{key}_mean"] = masked.squeeze(-1).tolist() if masked.ndim >= 2 else masked.tolist()
+
+        json_path = debug_dir / f"{tag}_eval_debug.json"
+        json_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        return str(npz_path)
 
     def _vita_sample_comm_malicious_senders(self, n_envs: int, n_agents: int):
         if self._vita_comm_rng is None:
@@ -177,6 +271,89 @@ class SMACRunner(Runner):
                 actions[env_i, agent_i] = act
         return actions[..., None] if squeeze else actions
 
+    def _info_metric_mean(self, infos, key: str):
+        values = []
+        for info in infos:
+            try:
+                info0 = info[0]
+            except Exception:
+                info0 = info
+            if isinstance(info0, dict) and key in info0:
+                try:
+                    values.append(float(info0[key]))
+                except (TypeError, ValueError):
+                    continue
+        if not values:
+            return None
+        return float(np.mean(values))
+
+    def _vita_action_dim(self) -> int:
+        return int(self.envs.action_space[0].n)
+
+    def _vita_get_context_history(self, *, eval_mode: bool = False):
+        return self._vita_eval_context_history if eval_mode else self._vita_train_context_history
+
+    def _vita_set_context_history(self, history, *, eval_mode: bool = False) -> None:
+        if eval_mode:
+            self._vita_eval_context_history = history
+        else:
+            self._vita_train_context_history = history
+
+    def _vita_actions_to_one_hot(self, actions):
+        actions = np.asarray(actions)
+        if actions.ndim == 3 and actions.shape[-1] == 1:
+            actions = actions[..., 0]
+        actions = actions.astype(np.int64)
+        act_dim = self._vita_action_dim()
+        return np.eye(act_dim, dtype=np.float32)[actions]
+
+    def _vita_reset_context_history(self, obs, rnn_states, *, eval_mode: bool = False) -> None:
+        obs = np.asarray(obs, dtype=np.float32)
+        rnn_states = np.asarray(rnn_states, dtype=np.float32)
+        zeros_actions = np.zeros((obs.shape[0], obs.shape[1], self._vita_action_dim()), dtype=np.float32)
+        history = [{
+            "obs": obs.copy(),
+            "rnn_states": rnn_states.copy(),
+            "actions": zeros_actions,
+        }]
+        self._vita_set_context_history(history, eval_mode=eval_mode)
+
+    def _vita_push_context_history(self, obs, rnn_states, actions, *, eval_mode: bool = False) -> None:
+        history = list(self._vita_get_context_history(eval_mode=eval_mode))
+        history.append({
+            "obs": np.asarray(obs, dtype=np.float32).copy(),
+            "rnn_states": np.asarray(rnn_states, dtype=np.float32).copy(),
+            "actions": self._vita_actions_to_one_hot(actions).copy(),
+        })
+        keep = max(1, int(self._vita_comm_attack_stale_steps))
+        if len(history) > keep:
+            history = history[-keep:]
+        self._vita_set_context_history(history, eval_mode=eval_mode)
+
+    def _vita_patch_context_history_for_resets(self, dones_env, next_obs, next_rnn_states, *, eval_mode: bool = False) -> None:
+        history = self._vita_get_context_history(eval_mode=eval_mode)
+        if not history:
+            return
+        dones_env = np.asarray(dones_env, dtype=bool)
+        if not dones_env.any():
+            return
+        latest = history[-1]
+        latest["obs"][dones_env] = np.asarray(next_obs, dtype=np.float32)[dones_env]
+        latest["rnn_states"][dones_env] = np.asarray(next_rnn_states, dtype=np.float32)[dones_env]
+        latest["actions"][dones_env] = 0.0
+
+    def _vita_get_stale_context(self, neighbor_idx, *, eval_mode: bool = False):
+        history = self._vita_get_context_history(eval_mode=eval_mode)
+        if not history:
+            return None, None, None
+        idx = min(len(history), int(self._vita_comm_attack_stale_steps)) - 1
+        entry = history[-1 - idx]
+        env_ids = np.arange(entry["obs"].shape[0])[:, None, None]
+        stale_obs = entry["obs"][env_ids, neighbor_idx]
+        stale_rnn_states = entry["rnn_states"][env_ids, neighbor_idx]
+        stale_actions = entry["actions"][env_ids, neighbor_idx]
+        return stale_obs, stale_rnn_states, stale_actions
+
     def run(self):
         self.warmup()   
 
@@ -192,21 +369,40 @@ class SMACRunner(Runner):
             if self.use_linear_lr_decay:
                 self.trainer.policy.lr_decay(episode, episodes)
 
+            comm_drop_ratios = []
+            comm_stale_ratios = []
+            critic_info_drop_ratios = []
+            critic_info_stale_ratios = []
+            critic_info_stale_steps = []
+
             for step in range(self.episode_length):
                 # Sample actions
                 if self._uses_neighbor_comm():
-                    values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_idx, neighbor_malicious, neighbor_channel_masks, neighbor_channel_noise = self.collect(step)
+                    values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_channel_noise, comm_drop_ratio, comm_stale_ratio = self.collect(step)
+                    comm_drop_ratios.append(float(comm_drop_ratio))
+                    comm_stale_ratios.append(float(comm_stale_ratio))
                 else:
                     values, actions, action_log_probs, rnn_states, rnn_states_critic = self.collect(step)
 
                 if hasattr(self.buffer, "available_actions"):
                     actions = self._sanitize_actions(actions, self.buffer.available_actions[step])
 
+                if self._uses_neighbor_comm():
+                    self._vita_push_context_history(self.buffer.obs[step], self.buffer.rnn_states[step], actions, eval_mode=False)
+
                 # Obser reward and next obs
                 obs, share_obs, rewards, dones, infos, available_actions = self.envs.step(actions)
+                critic_drop = self._info_metric_mean(infos, "critic_info_drop_ratio")
+                critic_stale = self._info_metric_mean(infos, "critic_info_stale_ratio")
+                critic_stale_step = self._info_metric_mean(infos, "critic_info_stale_step")
+                if critic_drop is not None:
+                    critic_info_drop_ratios.append(critic_drop)
+                if critic_stale is not None:
+                    critic_info_stale_ratios.append(critic_stale)
+                if critic_stale_step is not None:
+                    critic_info_stale_steps.append(critic_stale_step)
 
                 if self._uses_neighbor_comm():
-                    neighbor_actions = self._vita_gather_neighbor_actions(actions, neighbor_idx)
                     data = obs, share_obs, rewards, dones, infos, available_actions, \
                         values, actions, action_log_probs, \
                         rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_channel_noise
@@ -302,6 +498,16 @@ class SMACRunner(Runner):
             }
             if incre_win_rate is not None:
                 json_metrics["incre_win_rate"] = float(incre_win_rate)
+            if comm_drop_ratios:
+                json_metrics["comm_drop_ratio"] = float(np.mean(comm_drop_ratios))
+            if comm_stale_ratios:
+                json_metrics["comm_stale_ratio"] = float(np.mean(comm_stale_ratios))
+            if critic_info_drop_ratios:
+                json_metrics["critic_info_drop_ratio"] = float(np.mean(critic_info_drop_ratios))
+            if critic_info_stale_ratios:
+                json_metrics["critic_info_stale_ratio"] = float(np.mean(critic_info_stale_ratios))
+            if critic_info_stale_steps:
+                json_metrics["critic_info_stale_step"] = float(np.mean(critic_info_stale_steps))
 
             self.log_json(json_metrics, step=episode + 1)
             # save model
@@ -331,6 +537,16 @@ class SMACRunner(Runner):
                         self.writter.add_scalars("incre_win_rate", {"incre_win_rate": incre_win_rate}, total_num_steps)
 
                 train_infos['dead_ratio'] = 1 - self.buffer.active_masks.sum() / reduce(lambda x, y: x*y, list(self.buffer.active_masks.shape)) 
+                if comm_drop_ratios:
+                    train_infos["comm_drop_ratio"] = float(np.mean(comm_drop_ratios))
+                if comm_stale_ratios:
+                    train_infos["comm_stale_ratio"] = float(np.mean(comm_stale_ratios))
+                if critic_info_drop_ratios:
+                    train_infos["critic_info_drop_ratio"] = float(np.mean(critic_info_drop_ratios))
+                if critic_info_stale_ratios:
+                    train_infos["critic_info_stale_ratio"] = float(np.mean(critic_info_stale_ratios))
+                if critic_info_stale_steps:
+                    train_infos["critic_info_stale_step"] = float(np.mean(critic_info_stale_steps))
                 
                 self.log_train(train_infos, total_num_steps)
 
@@ -356,19 +572,37 @@ class SMACRunner(Runner):
             self._vita_comm_malicious_senders = self._vita_sample_comm_malicious_senders(
                 self.n_rollout_threads, self.num_agents
             )
+            self._vita_reset_context_history(
+                obs,
+                self.buffer.rnn_states[0],
+                eval_mode=False,
+            )
 
     @torch.no_grad()
     def collect(self, step):
         self.trainer.prep_rollout()
         if self._uses_neighbor_comm():
             obs_now = self.buffer.obs[step]
-            neighbor_obs, neighbor_masks, neighbor_idx, neighbor_malicious = self._vita_compute_neighbors(obs_now)
-            neighbor_rnn_states = self._vita_gather_neighbor_rnn_states(self.buffer.rnn_states[step], neighbor_idx)
-            neighbor_channel_masks, neighbor_channel_noise = self._vita_sample_channel_effects(neighbor_masks, neighbor_malicious)
+            raw_neighbor_obs, neighbor_masks, neighbor_idx, base_neighbor_malicious = self._vita_compute_neighbors(obs_now)
+            raw_neighbor_rnn_states = self._vita_gather_neighbor_rnn_states(self.buffer.rnn_states[step], neighbor_idx)
             act_dim = int(self.envs.action_space[0].n)
             neighbor_action_labels = np.zeros(
-                (neighbor_obs.shape[0], neighbor_obs.shape[1], neighbor_obs.shape[2], act_dim),
+                (raw_neighbor_obs.shape[0], raw_neighbor_obs.shape[1], raw_neighbor_obs.shape[2], act_dim),
                 dtype=np.float32,
+            )
+            neighbor_channel_masks, neighbor_channel_noise, neighbor_malicious, drop_edges, stale_edges = self._vita_sample_channel_effects(
+                neighbor_masks,
+                neighbor_idx,
+                base_neighbor_malicious,
+                eval_mode=False,
+            )
+            neighbor_obs, neighbor_rnn_states, step_neighbor_actions = self._vita_apply_stale_context(
+                raw_neighbor_obs,
+                raw_neighbor_rnn_states,
+                neighbor_action_labels,
+                neighbor_idx,
+                stale_edges,
+                eval_mode=False,
             )
             step_context_kwargs = {}
             if self.algorithm_name == "rtarmac":
@@ -381,7 +615,7 @@ class SMACRunner(Runner):
             self.trainer.policy.set_step_context(
                 neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
                 neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
-                neighbor_action_labels.reshape(-1, neighbor_action_labels.shape[2], neighbor_action_labels.shape[3]),
+                step_neighbor_actions.reshape(-1, step_neighbor_actions.shape[2], step_neighbor_actions.shape[3]),
                 neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
                 neighbor_channel_masks.reshape(-1, neighbor_channel_masks.shape[2], 1),
                 neighbor_channel_noise.reshape(-1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]),
@@ -400,8 +634,22 @@ class SMACRunner(Runner):
         action_log_probs = np.array(np.split(_t2n(action_log_prob), self.n_rollout_threads))
         rnn_states = np.array(np.split(_t2n(rnn_state), self.n_rollout_threads))
         rnn_states_critic = np.array(np.split(_t2n(rnn_state_critic), self.n_rollout_threads))
+        if hasattr(self.buffer, "available_actions"):
+            actions = self._sanitize_actions(actions, self.buffer.available_actions[step])
 
         if self._uses_neighbor_comm():
+            current_neighbor_actions = self._vita_gather_neighbor_actions(actions, neighbor_idx)
+            _, _, current_neighbor_actions = self._vita_apply_stale_context(
+                raw_neighbor_obs,
+                raw_neighbor_rnn_states,
+                current_neighbor_actions,
+                neighbor_idx,
+                stale_edges,
+                eval_mode=False,
+            )
+            valid_edges = float(np.maximum(neighbor_masks.sum(), 1.0))
+            comm_drop_ratio = float(drop_edges.sum() / valid_edges)
+            comm_stale_ratio = float(stale_edges.sum() / valid_edges)
             return (
                 values,
                 actions,
@@ -411,10 +659,12 @@ class SMACRunner(Runner):
                 neighbor_obs,
                 neighbor_rnn_states,
                 neighbor_masks,
-                neighbor_idx,
+                current_neighbor_actions,
                 neighbor_malicious,
                 neighbor_channel_masks,
                 neighbor_channel_noise,
+                comm_drop_ratio,
+                comm_stale_ratio,
             )
 
         return values, actions, action_log_probs, rnn_states, rnn_states_critic
@@ -465,6 +715,12 @@ class SMACRunner(Runner):
                 neighbor_malicious=neighbor_malicious,
                 neighbor_channel_masks=neighbor_channel_masks,
                 neighbor_channel_noise=neighbor_channel_noise,
+            )
+            self._vita_patch_context_history_for_resets(
+                dones_env,
+                obs,
+                rnn_states,
+                eval_mode=False,
             )
             self._vita_update_meta(infos, dones_env=dones_env)
         else:
@@ -533,21 +789,49 @@ class SMACRunner(Runner):
 
         return neighbor_obs, neighbor_masks, neighbor_idx, neighbor_malicious
 
-    def _vita_sample_channel_effects(self, neighbor_masks, neighbor_malicious):
+    def _vita_sample_channel_effects(self, neighbor_masks, neighbor_idx, neighbor_malicious, *, eval_mode: bool = False):
         neighbor_masks = np.asarray(neighbor_masks, dtype=np.float32)
+        neighbor_idx = np.asarray(neighbor_idx, dtype=np.int64)
         neighbor_malicious = np.asarray(neighbor_malicious, dtype=np.float32)
         n_envs, n_agents, max_neighbors, _ = neighbor_masks.shape
         channel_masks = neighbor_masks.copy()
         channel_noise = np.zeros((n_envs, n_agents, max_neighbors, self._vita_latent_dim), dtype=np.float32)
+        attack_labels = np.zeros_like(neighbor_malicious, dtype=np.float32)
+        stale_edges = np.zeros_like(neighbor_malicious, dtype=np.float32)
+        drop_edges = np.zeros_like(neighbor_malicious, dtype=np.float32)
 
         if self._vita_comm_rng is None:
-            return channel_masks, channel_noise
+            return channel_masks, channel_noise, neighbor_malicious, drop_edges, stale_edges
 
-        if self._vita_comm_drop_prob > 0.0:
-            drop_mask = (self._vita_comm_rng.rand(n_envs, n_agents, max_neighbors) < self._vita_comm_drop_prob)[..., None]
-            drop_mask = drop_mask & (channel_masks > 0.5)
+        valid_edges = neighbor_masks > 0.5
+        env_ids = np.arange(n_envs)[:, None, None]
+        attack_drop_prob = self._vita_comm_attack_drop_prob if self._vita_comm_attack_enable else self._vita_comm_drop_prob
+        attack_stale_prob = self._vita_comm_attack_stale_prob if self._vita_comm_attack_enable else 0.0
+        attack_scope = self._vita_comm_attack_scope if self._vita_comm_attack_enable else "edge"
+
+        if attack_drop_prob > 0.0:
+            if attack_scope == "sender":
+                sender_drop = self._vita_comm_rng.rand(n_envs, self.num_agents) < attack_drop_prob
+                drop_mask = sender_drop[env_ids, neighbor_idx][..., None]
+            else:
+                drop_mask = (self._vita_comm_rng.rand(n_envs, n_agents, max_neighbors, 1) < attack_drop_prob)
+            drop_mask = drop_mask & valid_edges
             if drop_mask.any():
-                channel_masks = channel_masks * (1.0 - drop_mask.astype(np.float32))
+                drop_edges = drop_mask.astype(np.float32)
+                channel_masks = channel_masks * (1.0 - drop_edges)
+
+        if attack_stale_prob > 0.0:
+            if attack_scope == "sender":
+                sender_stale = self._vita_comm_rng.rand(n_envs, self.num_agents) < attack_stale_prob
+                stale_mask = sender_stale[env_ids, neighbor_idx][..., None]
+            else:
+                stale_mask = (self._vita_comm_rng.rand(n_envs, n_agents, max_neighbors, 1) < attack_stale_prob)
+            stale_mask = stale_mask & valid_edges & (drop_edges < 0.5)
+            if stale_mask.any():
+                stale_edges = stale_mask.astype(np.float32)
+
+        if drop_edges.any() or stale_edges.any():
+            attack_labels = np.maximum(drop_edges, stale_edges)
 
         if self._vita_comm_noise_std > 0.0:
             noise = self._vita_comm_rng.normal(0.0, self._vita_comm_noise_std, size=channel_noise.shape).astype(np.float32)
@@ -560,7 +844,38 @@ class SMACRunner(Runner):
             channel_noise += mal_noise * neighbor_malicious
 
         channel_noise = channel_noise * channel_masks
-        return channel_masks, channel_noise
+        combined_malicious = np.maximum(neighbor_malicious, attack_labels) * neighbor_masks
+        return channel_masks, channel_noise, combined_malicious, drop_edges, stale_edges
+
+    def _vita_apply_stale_context(
+        self,
+        neighbor_obs,
+        neighbor_rnn_states,
+        neighbor_actions,
+        neighbor_idx,
+        stale_edges,
+        *,
+        eval_mode: bool = False,
+    ):
+        stale_edges = np.asarray(stale_edges, dtype=np.float32)
+        if not np.any(stale_edges > 0.5):
+            return neighbor_obs, neighbor_rnn_states, neighbor_actions
+
+        stale_obs, stale_rnn_states, stale_actions = self._vita_get_stale_context(neighbor_idx, eval_mode=eval_mode)
+        if stale_obs is None:
+            return neighbor_obs, neighbor_rnn_states, neighbor_actions
+
+        stale_mask = stale_edges[..., 0] > 0.5
+        out_obs = np.array(neighbor_obs, copy=True)
+        out_rnn_states = np.array(neighbor_rnn_states, copy=True)
+        out_obs[stale_mask] = stale_obs[stale_mask]
+        out_rnn_states[stale_mask] = stale_rnn_states[stale_mask]
+
+        out_actions = None if neighbor_actions is None else np.array(neighbor_actions, copy=True)
+        if out_actions is not None and stale_actions is not None:
+            out_actions[stale_mask] = stale_actions[stale_mask]
+
+        return out_obs, out_rnn_states, out_actions
 
     def _vita_gather_neighbor_actions(self, actions, neighbor_idx):
         actions = np.asarray(actions)
@@ -637,119 +952,200 @@ class SMACRunner(Runner):
         eval_alive = None
         eval_prev_actions = None
         eval_comm_malicious_senders = None
+        captured_eval_debug_steps = None
+        captured_eval_debug_won = False
+        captured_eval_debug_episode = -1
+        prev_enable_act_debug = False
         if self._uses_neighbor_comm():
             eval_positions = np.zeros((self.n_eval_rollout_threads, self.num_agents, 2), dtype=np.float32)
             eval_alive = np.ones((self.n_eval_rollout_threads, self.num_agents), dtype=np.float32)
             eval_comm_malicious_senders = self._vita_sample_comm_malicious_senders(
                 self.n_eval_rollout_threads, self.num_agents
             )
+            self._vita_reset_context_history(eval_obs, eval_rnn_states, eval_mode=True)
+        eval_debug_histories = None
+        if self._uses_vita_eval_debug():
+            prev_enable_act_debug = bool(getattr(self.trainer.policy, "enable_act_debug", False))
+            self.trainer.policy.enable_act_debug = True
+            self.trainer.policy.last_act_debug = {}
+            eval_debug_histories = [[] for _ in range(self.n_eval_rollout_threads)]
 
-        while True:
-            self.trainer.prep_rollout()
-            if self.algorithm_name == "mat" or self.algorithm_name == "mat_dec":
-                eval_actions, eval_rnn_states = \
-                    self.trainer.policy.act(np.concatenate(eval_share_obs),
-                                            np.concatenate(eval_obs),
-                                            np.concatenate(eval_rnn_states),
-                                            np.concatenate(eval_masks),
-                                            np.concatenate(eval_available_actions),
-                                            deterministic=True)
-            else:
-                if self._uses_neighbor_comm():
-                    neighbor_obs, neighbor_masks, neighbor_idx, neighbor_malicious = self._vita_compute_neighbors(
-                        eval_obs, positions=eval_positions, alive=eval_alive, comm_malicious_senders=eval_comm_malicious_senders
-                    )
-                    neighbor_rnn_states = self._vita_gather_neighbor_rnn_states(eval_rnn_states, neighbor_idx)
-                    neighbor_channel_masks, neighbor_channel_noise = self._vita_sample_channel_effects(neighbor_masks, neighbor_malicious)
-                    act_dim = int(self.eval_envs.action_space[0].n)
-                    if eval_prev_actions is not None:
-                        neighbor_prev_actions = self._vita_gather_neighbor_actions(eval_prev_actions, neighbor_idx)
-                    else:
-                        neighbor_prev_actions = np.zeros(
-                            (neighbor_obs.shape[0], neighbor_obs.shape[1], neighbor_obs.shape[2], act_dim),
-                            dtype=np.float32,
-                        )
-                    step_context_kwargs = {}
-                    if self.algorithm_name == "rtarmac":
-                        step_context_kwargs["neighbor_rnn_states"] = neighbor_rnn_states.reshape(
-                            -1,
-                            neighbor_rnn_states.shape[2],
-                            neighbor_rnn_states.shape[3],
-                            neighbor_rnn_states.shape[4],
-                        )
-                    self.trainer.policy.set_step_context(
-                        neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
-                        neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
-                        neighbor_prev_actions.reshape(-1, neighbor_prev_actions.shape[2], neighbor_prev_actions.shape[3]),
-                        neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
-                        neighbor_channel_masks.reshape(-1, neighbor_channel_masks.shape[2], 1),
-                        neighbor_channel_noise.reshape(-1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]),
-                        **step_context_kwargs,
-                    )
-                eval_actions, eval_rnn_states = \
-                    self.trainer.policy.act(np.concatenate(eval_obs),
-                                            np.concatenate(eval_rnn_states),
-                                            np.concatenate(eval_masks),
-                                            np.concatenate(eval_available_actions),
-                                            deterministic=True)
-            eval_actions = np.array(np.split(_t2n(eval_actions), self.n_eval_rollout_threads))
-            eval_rnn_states = np.array(np.split(_t2n(eval_rnn_states), self.n_eval_rollout_threads))
-            eval_prev_actions = eval_actions
-
-            eval_actions = self._sanitize_actions(eval_actions, eval_available_actions)
-
-            # Obser reward and next obs
-            eval_obs, eval_share_obs, eval_rewards, eval_dones, eval_infos, eval_available_actions = self.eval_envs.step(eval_actions)
-            one_episode_rewards.append(eval_rewards)
-
-            eval_dones_env = np.all(eval_dones, axis=1)
-            if self._uses_neighbor_comm():
-                self._vita_update_meta(eval_infos, dones_env=eval_dones_env, positions=eval_positions, alive=eval_alive)
-                idx = np.asarray(eval_dones_env, dtype=bool)
-                if idx.any():
-                    sampled = self._vita_sample_comm_malicious_senders(int(idx.sum()), self.num_agents)
-                    if eval_comm_malicious_senders is None or eval_comm_malicious_senders.shape != eval_alive.shape:
-                        eval_comm_malicious_senders = np.zeros_like(eval_alive, dtype=bool)
-                    if sampled is None:
-                        eval_comm_malicious_senders[idx] = False
-                    else:
-                        eval_comm_malicious_senders[idx] = sampled
-
-            eval_rnn_states[eval_dones_env == True] = np.zeros(((eval_dones_env == True).sum(), self.num_agents, self.recurrent_N, self.hidden_size), dtype=np.float32)
-
-            eval_masks = np.ones((self.all_args.n_eval_rollout_threads, self.num_agents, 1), dtype=np.float32)
-            eval_masks[eval_dones_env == True] = np.zeros(((eval_dones_env == True).sum(), self.num_agents, 1), dtype=np.float32)
-
-            for eval_i in range(self.n_eval_rollout_threads):
-                if eval_dones_env[eval_i]:
-                    eval_episode += 1
-                    eval_episode_rewards.append(np.sum(one_episode_rewards, axis=0))
-                    one_episode_rewards = []
-                    if eval_infos[eval_i][0]['won']:
-                        eval_battles_won += 1
-
-            if eval_episode >= self.all_args.eval_episodes:
-                eval_episode_rewards = np.array(eval_episode_rewards)
-                eval_env_infos = {'eval_average_episode_rewards': eval_episode_rewards}                
-                self.log_env(eval_env_infos, total_num_steps)
-                eval_win_rate = eval_battles_won/eval_episode
-                print("eval win rate is {}.".format(eval_win_rate))
-                if self.use_wandb:
-                    if wandb is None:
-                        raise ImportError("wandb is required when `--use_wandb` is enabled. Please `pip install wandb`.")
-                    wandb.log({"eval_win_rate": eval_win_rate}, step=total_num_steps)
+        try:
+            while True:
+                self.trainer.prep_rollout()
+                if self.algorithm_name == "mat" or self.algorithm_name == "mat_dec":
+                    eval_actions, eval_rnn_states = \
+                        self.trainer.policy.act(np.concatenate(eval_share_obs),
+                                                np.concatenate(eval_obs),
+                                                np.concatenate(eval_rnn_states),
+                                                np.concatenate(eval_masks),
+                                                np.concatenate(eval_available_actions),
+                                                deterministic=True)
                 else:
-                    self.writter.add_scalars("eval_win_rate", {"eval_win_rate": eval_win_rate}, total_num_steps)
+                    if self._uses_neighbor_comm():
+                        raw_neighbor_obs, neighbor_masks, neighbor_idx, base_neighbor_malicious = self._vita_compute_neighbors(
+                            eval_obs, positions=eval_positions, alive=eval_alive, comm_malicious_senders=eval_comm_malicious_senders
+                        )
+                        raw_neighbor_rnn_states = self._vita_gather_neighbor_rnn_states(eval_rnn_states, neighbor_idx)
+                        neighbor_channel_masks, neighbor_channel_noise, neighbor_malicious, _drop_edges, stale_edges = self._vita_sample_channel_effects(
+                            neighbor_masks,
+                            neighbor_idx,
+                            base_neighbor_malicious,
+                            eval_mode=True,
+                        )
+                        act_dim = int(self.eval_envs.action_space[0].n)
+                        if eval_prev_actions is not None:
+                            raw_neighbor_prev_actions = self._vita_gather_neighbor_actions(eval_prev_actions, neighbor_idx)
+                        else:
+                            raw_neighbor_prev_actions = np.zeros(
+                                (raw_neighbor_obs.shape[0], raw_neighbor_obs.shape[1], raw_neighbor_obs.shape[2], act_dim),
+                                dtype=np.float32,
+                            )
+                        neighbor_obs, neighbor_rnn_states, neighbor_prev_actions = self._vita_apply_stale_context(
+                            raw_neighbor_obs,
+                            raw_neighbor_rnn_states,
+                            raw_neighbor_prev_actions,
+                            neighbor_idx,
+                            stale_edges,
+                            eval_mode=True,
+                        )
+                        step_context_kwargs = {}
+                        if self.algorithm_name == "rtarmac":
+                            step_context_kwargs["neighbor_rnn_states"] = neighbor_rnn_states.reshape(
+                                -1,
+                                neighbor_rnn_states.shape[2],
+                                neighbor_rnn_states.shape[3],
+                                neighbor_rnn_states.shape[4],
+                            )
+                        self.trainer.policy.set_step_context(
+                            neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
+                            neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
+                            neighbor_prev_actions.reshape(-1, neighbor_prev_actions.shape[2], neighbor_prev_actions.shape[3]),
+                            neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
+                            neighbor_channel_masks.reshape(-1, neighbor_channel_masks.shape[2], 1),
+                            neighbor_channel_noise.reshape(-1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]),
+                            **step_context_kwargs,
+                        )
+                    eval_actions, eval_rnn_states = \
+                        self.trainer.policy.act(np.concatenate(eval_obs),
+                                                np.concatenate(eval_rnn_states),
+                                                np.concatenate(eval_masks),
+                                                np.concatenate(eval_available_actions),
+                                                deterministic=True)
+                eval_actions = np.array(np.split(_t2n(eval_actions), self.n_eval_rollout_threads))
+                eval_rnn_states = np.array(np.split(_t2n(eval_rnn_states), self.n_eval_rollout_threads))
 
-                update = int(total_num_steps // (self.episode_length * self.n_rollout_threads))
-                self.log_json(
-                    {
+                if eval_debug_histories is not None:
+                    step_debug = self._vita_split_act_debug(
+                        getattr(self.trainer.policy, "last_act_debug", {}),
+                        self.n_eval_rollout_threads,
+                    )
+                    if step_debug is not None:
+                        for env_i in range(self.n_eval_rollout_threads):
+                            eval_debug_histories[env_i].append(
+                                {key: np.array(value[env_i], copy=True) for key, value in step_debug.items()}
+                            )
+
+                eval_actions = self._sanitize_actions(eval_actions, eval_available_actions)
+                eval_prev_actions = np.array(eval_actions, copy=True)
+                if self._uses_neighbor_comm():
+                    self._vita_push_context_history(eval_obs, eval_rnn_states, eval_actions, eval_mode=True)
+
+                # Obser reward and next obs
+                eval_obs, eval_share_obs, eval_rewards, eval_dones, eval_infos, eval_available_actions = self.eval_envs.step(eval_actions)
+                one_episode_rewards.append(eval_rewards)
+
+                eval_dones_env = np.all(eval_dones, axis=1)
+                if self._uses_neighbor_comm():
+                    next_eval_rnn_states = np.array(eval_rnn_states, copy=True)
+                    next_eval_rnn_states[eval_dones_env == True] = 0.0
+                    self._vita_patch_context_history_for_resets(
+                        eval_dones_env,
+                        eval_obs,
+                        next_eval_rnn_states,
+                        eval_mode=True,
+                    )
+                    self._vita_update_meta(eval_infos, dones_env=eval_dones_env, positions=eval_positions, alive=eval_alive)
+                    idx = np.asarray(eval_dones_env, dtype=bool)
+                    if idx.any():
+                        sampled = self._vita_sample_comm_malicious_senders(int(idx.sum()), self.num_agents)
+                        if eval_comm_malicious_senders is None or eval_comm_malicious_senders.shape != eval_alive.shape:
+                            eval_comm_malicious_senders = np.zeros_like(eval_alive, dtype=bool)
+                        if sampled is None:
+                            eval_comm_malicious_senders[idx] = False
+                        else:
+                            eval_comm_malicious_senders[idx] = sampled
+
+                eval_rnn_states[eval_dones_env == True] = np.zeros(((eval_dones_env == True).sum(), self.num_agents, self.recurrent_N, self.hidden_size), dtype=np.float32)
+
+                eval_masks = np.ones((self.all_args.n_eval_rollout_threads, self.num_agents, 1), dtype=np.float32)
+                eval_masks[eval_dones_env == True] = np.zeros(((eval_dones_env == True).sum(), self.num_agents, 1), dtype=np.float32)
+
+                for eval_i in range(self.n_eval_rollout_threads):
+                    if eval_dones_env[eval_i]:
+                        eval_episode += 1
+                        won = bool(eval_infos[eval_i][0]['won'])
+                        eval_episode_rewards.append(np.sum(one_episode_rewards, axis=0))
+                        one_episode_rewards = []
+                        if won:
+                            eval_battles_won += 1
+                        if eval_debug_histories is not None:
+                            if captured_eval_debug_steps is None and eval_debug_histories[eval_i]:
+                                captured_eval_debug_steps = list(eval_debug_histories[eval_i])
+                                captured_eval_debug_won = won
+                                captured_eval_debug_episode = int(eval_episode)
+                            eval_debug_histories[eval_i] = []
+
+                if eval_episode >= self.all_args.eval_episodes:
+                    eval_episode_rewards = np.array(eval_episode_rewards)
+                    eval_env_infos = {'eval_average_episode_rewards': eval_episode_rewards}                
+                    self.log_env(eval_env_infos, total_num_steps)
+                    eval_win_rate = eval_battles_won/eval_episode
+                    print("eval win rate is {}.".format(eval_win_rate))
+                    if self.use_wandb:
+                        if wandb is None:
+                            raise ImportError("wandb is required when `--use_wandb` is enabled. Please `pip install wandb`.")
+                        wandb.log({"eval_win_rate": eval_win_rate}, step=total_num_steps)
+                    else:
+                        self.writter.add_scalars("eval_win_rate", {"eval_win_rate": eval_win_rate}, total_num_steps)
+
+                    eval_debug_path = None
+                    best_eval_debug_path = None
+                    if captured_eval_debug_steps is not None:
+                        eval_debug_path = self._vita_save_eval_debug_episode(
+                            captured_eval_debug_steps,
+                            total_num_steps,
+                            captured_eval_debug_episode,
+                            captured_eval_debug_won,
+                            float(eval_win_rate),
+                            tag="latest",
+                        )
+                        if float(eval_win_rate) >= float(self._vita_best_eval_debug_score):
+                            self._vita_best_eval_debug_score = float(eval_win_rate)
+                            best_eval_debug_path = self._vita_save_eval_debug_episode(
+                                captured_eval_debug_steps,
+                                total_num_steps,
+                                captured_eval_debug_episode,
+                                captured_eval_debug_won,
+                                float(eval_win_rate),
+                                tag="best",
+                            )
+
+                    update = int(total_num_steps // (self.episode_length * self.n_rollout_threads))
+                    payload = {
                         "phase": "eval",
                         "update": update,
                         "total_env_steps": int(total_num_steps),
                         "eval_win_rate": float(eval_win_rate),
                         "eval_episode_reward": float(eval_episode_rewards.mean()) if eval_episode_rewards.size else 0.0,
-                    },
-                    step=update,
-                )
-                break
+                    }
+                    if eval_debug_path is not None:
+                        payload["eval_debug_path"] = str(eval_debug_path)
+                    if best_eval_debug_path is not None:
+                        payload["best_eval_debug_path"] = str(best_eval_debug_path)
+                    self.log_json(payload, step=update)
+                    break
+        finally:
+            if self._uses_vita_eval_debug():
+                self.trainer.policy.enable_act_debug = prev_enable_act_debug
+                self.trainer.policy.last_act_debug = {}

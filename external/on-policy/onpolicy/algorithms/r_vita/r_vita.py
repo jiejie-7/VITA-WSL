@@ -266,6 +266,20 @@ class R_VITA:
             "comm_kept_neighbors": 0.0,
             "comm_malicious_ratio": 0.0,
             "trust_malicious_gap": 0.0,
+            "malicious_acc": 0.0,
+            "malicious_precision": 0.0,
+            "malicious_recall": 0.0,
+            "malicious_f1": 0.0,
+            "malicious_pred_pos_rate": 0.0,
+            "malicious_target_pos_rate": 0.0,
+            "kept_malicious_ratio": 0.0,
+            "dropped_malicious_ratio": 0.0,
+            "malicious_keep_ratio": 0.0,
+            "clean_keep_ratio": 0.0,
+            "kept_utility_target_mean": 0.0,
+            "dropped_utility_target_mean": 0.0,
+            "useful_keep_ratio": 0.0,
+            "useless_keep_ratio": 0.0,
             "consistency_score_mean": 0.0,
             "consistency_score_mal": 0.0,
             "consistency_score_clean": 0.0,
@@ -328,6 +342,20 @@ class R_VITA:
                 train_info["comm_kept_neighbors"] += float(debug.get("comm_kept_neighbors", 0.0))
                 train_info["comm_malicious_ratio"] += float(debug.get("comm_malicious_ratio", 0.0))
                 train_info["trust_malicious_gap"] += float(debug.get("trust_malicious_gap", 0.0))
+                train_info["malicious_acc"] += float(debug.get("malicious_acc", 0.0))
+                train_info["malicious_precision"] += float(debug.get("malicious_precision", 0.0))
+                train_info["malicious_recall"] += float(debug.get("malicious_recall", 0.0))
+                train_info["malicious_f1"] += float(debug.get("malicious_f1", 0.0))
+                train_info["malicious_pred_pos_rate"] += float(debug.get("malicious_pred_pos_rate", 0.0))
+                train_info["malicious_target_pos_rate"] += float(debug.get("malicious_target_pos_rate", 0.0))
+                train_info["kept_malicious_ratio"] += float(debug.get("kept_malicious_ratio", 0.0))
+                train_info["dropped_malicious_ratio"] += float(debug.get("dropped_malicious_ratio", 0.0))
+                train_info["malicious_keep_ratio"] += float(debug.get("malicious_keep_ratio", 0.0))
+                train_info["clean_keep_ratio"] += float(debug.get("clean_keep_ratio", 0.0))
+                train_info["kept_utility_target_mean"] += float(debug.get("kept_utility_target_mean", 0.0))
+                train_info["dropped_utility_target_mean"] += float(debug.get("dropped_utility_target_mean", 0.0))
+                train_info["useful_keep_ratio"] += float(debug.get("useful_keep_ratio", 0.0))
+                train_info["useless_keep_ratio"] += float(debug.get("useless_keep_ratio", 0.0))
                 train_info["consistency_score_mean"] += float(debug.get("consistency_score_mean", 0.0))
                 train_info["consistency_score_mal"] += float(debug.get("consistency_score_mal", 0.0))
                 train_info["consistency_score_clean"] += float(debug.get("consistency_score_clean", 0.0))

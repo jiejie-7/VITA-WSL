@@ -37,6 +37,29 @@ def _env_str(name: str, default: str = "") -> str:
     return str(value)
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return bool(default)
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int_list(name: str):
+    value = os.environ.get(name)
+    if value is None:
+        return []
+    items = []
+    for token in str(value).replace(";", ",").replace(" ", ",").split(","):
+        token = token.strip()
+        if not token:
+            continue
+        try:
+            items.append(int(token))
+        except ValueError:
+            continue
+    return items
+
+
 def _is_port_free(port: int, host: str = "127.0.0.1") -> bool:
     with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -117,6 +140,12 @@ class NoisyEnvWrapper:
         noise_warmup_steps: int = 0,
         start_at_full_noise: bool = False,
         reward_mult: float = 1.0,
+        critic_info_attack_enable: bool = False,
+        critic_info_attack_mode: str = "full",
+        critic_info_drop_prob: float = 0.0,
+        critic_info_stale_prob: float = 0.0,
+        critic_info_stale_steps: int = 1,
+        critic_info_stale_steps_choices=None,
     ):
         self.env = env
         self.obs_noise_std = float(obs_noise_std)
@@ -126,6 +155,16 @@ class NoisyEnvWrapper:
         self.malicious_obs_mode = str(malicious_obs_mode).lower()
         self.noise_warmup_steps = int(max(0, noise_warmup_steps))
         self.reward_mult = float(reward_mult)
+        self.critic_info_attack_enable = bool(critic_info_attack_enable)
+        self.critic_info_attack_mode = str(critic_info_attack_mode or "full").strip().lower()
+        self.critic_info_drop_prob = float(critic_info_drop_prob)
+        self.critic_info_stale_prob = float(critic_info_stale_prob)
+        self.critic_info_stale_steps = int(max(1, critic_info_stale_steps))
+        if critic_info_stale_steps_choices is None:
+            critic_info_stale_steps_choices = []
+        self.critic_info_stale_steps_choices = tuple(
+            sorted({max(1, int(step)) for step in critic_info_stale_steps_choices})
+        )
 
         self.observation_space = env.observation_space
         self.share_observation_space = env.share_observation_space
@@ -135,6 +174,11 @@ class NoisyEnvWrapper:
         self._rng = np.random.RandomState()
         self._malicious_mask = None
         self._noise_step = int(self.noise_warmup_steps) if start_at_full_noise else 0
+        self._share_obs_history = []
+        self._last_critic_info_drop_ratio = 0.0
+        self._last_critic_info_stale_ratio = 0.0
+        self._last_critic_info_stale_step = 0
+        self._critic_info_segment_slices = self._infer_critic_info_segment_slices()
 
     def _noise_coeff(self) -> float:
         warmup = int(self.noise_warmup_steps)
@@ -154,23 +198,175 @@ class NoisyEnvWrapper:
             return None
         return self._malicious_mask.copy()
 
+    def get_critic_info_attack_stats(self):
+        return {
+            "critic_info_drop_ratio": float(self._last_critic_info_drop_ratio),
+            "critic_info_stale_ratio": float(self._last_critic_info_stale_ratio),
+            "critic_info_stale_step": float(self._last_critic_info_stale_step),
+        }
+
+    def _critic_info_history_keep(self):
+        if self.critic_info_stale_steps_choices:
+            return max(self.critic_info_stale_steps_choices)
+        return self.critic_info_stale_steps
+
+    def _push_share_obs_history(self, share_obs):
+        share_obs = np.asarray(share_obs, dtype=np.float32).copy()
+        self._share_obs_history.append(share_obs)
+        keep = max(1, self._critic_info_history_keep())
+        if len(self._share_obs_history) > keep:
+            self._share_obs_history = self._share_obs_history[-keep:]
+
+    def _sample_critic_info_stale_step(self):
+        if not self._share_obs_history:
+            return 0
+        if self.critic_info_stale_steps_choices:
+            available = [step for step in self.critic_info_stale_steps_choices if step <= len(self._share_obs_history)]
+            if not available:
+                return 0
+            return int(available[self._rng.randint(len(available))])
+        return int(min(len(self._share_obs_history), self.critic_info_stale_steps))
+
+    def _get_stale_share_obs(self, stale_step: int):
+        stale_step = int(stale_step)
+        if stale_step <= 0 or not self._share_obs_history:
+            return None
+        idx = min(len(self._share_obs_history), stale_step) - 1
+        return self._share_obs_history[-1 - idx].copy()
+
+    def _infer_critic_info_segment_slices(self):
+        mode = self.critic_info_attack_mode
+        if mode in {"", "full", "all"}:
+            return ()
+        if mode not in {"ally_only", "ally"}:
+            return ()
+
+        env = self.env
+        required = [
+            "get_state_ally_feats_size",
+            "get_state_enemy_feats_size",
+            "get_obs_move_feats_size",
+            "get_state_own_feats_size",
+            "get_state_size",
+        ]
+        if not all(hasattr(env, name) for name in required):
+            return ()
+        if bool(getattr(env, "obs_instead_of_state", False)):
+            return ()
+
+        try:
+            n_allies, n_ally_feats = env.get_state_ally_feats_size()
+            n_enemies, n_enemy_feats = env.get_state_enemy_feats_size()
+            move_feats = int(env.get_obs_move_feats_size())
+            own_feats = int(env.get_state_own_feats_size())
+            total_state = env.get_state_size()
+            total_state_dim = int(total_state[0] if isinstance(total_state, (list, tuple)) else total_state)
+            stacked_frames = int(getattr(env, "stacked_frames", 1)) if bool(getattr(env, "use_stacked_frames", False)) else 1
+            stacked_frames = max(1, stacked_frames)
+            frame_dim = total_state_dim // stacked_frames
+            ally_total = int(n_allies) * int(n_ally_feats)
+            enemy_total = int(n_enemies) * int(n_enemy_feats)
+            expected_frame_dim = ally_total + enemy_total + move_feats + own_feats
+            if frame_dim < ally_total or expected_frame_dim > frame_dim:
+                return ()
+        except Exception:
+            return ()
+
+        return tuple(
+            slice(frame_idx * frame_dim, frame_idx * frame_dim + ally_total)
+            for frame_idx in range(stacked_frames)
+        )
+
+    def _apply_critic_info_attack(self, share_obs):
+        share_obs_arr = np.asarray(share_obs, dtype=np.float32).copy()
+        self._last_critic_info_drop_ratio = 0.0
+        self._last_critic_info_stale_ratio = 0.0
+        self._last_critic_info_stale_step = 0
+
+        if not self.critic_info_attack_enable:
+            return share_obs_arr
+
+        coeff = self._noise_coeff()
+        drop_prob = float(max(0.0, self.critic_info_drop_prob) * coeff)
+        stale_prob = float(max(0.0, self.critic_info_stale_prob) * coeff)
+        if self.critic_info_attack_mode in {"ally_only", "ally"} and not self._critic_info_segment_slices:
+            return share_obs_arr
+
+        dropped = False
+        stale = False
+        if drop_prob > 0.0 and self._rng.rand() < drop_prob:
+            if self._critic_info_segment_slices:
+                for seg in self._critic_info_segment_slices:
+                    share_obs_arr[..., seg] = 0.0
+            else:
+                share_obs_arr[...] = 0.0
+            dropped = True
+        elif stale_prob > 0.0:
+            stale_step = self._sample_critic_info_stale_step()
+            stale_share_obs = self._get_stale_share_obs(stale_step)
+            if stale_share_obs is not None and self._rng.rand() < stale_prob:
+                if self._critic_info_segment_slices:
+                    for seg in self._critic_info_segment_slices:
+                        share_obs_arr[..., seg] = stale_share_obs[..., seg]
+                else:
+                    share_obs_arr = stale_share_obs
+                stale = True
+                self._last_critic_info_stale_step = int(stale_step)
+
+        self._last_critic_info_drop_ratio = 1.0 if dropped else 0.0
+        self._last_critic_info_stale_ratio = 1.0 if stale else 0.0
+        return share_obs_arr
+
+    def _annotate_infos(self, infos):
+        if infos is None:
+            return infos
+        out = []
+        for info in infos:
+            if isinstance(info, (list, tuple)):
+                row = []
+                for agent_info in info:
+                    agent_info = dict(agent_info) if isinstance(agent_info, dict) else {}
+                    agent_info["critic_info_drop_ratio"] = float(self._last_critic_info_drop_ratio)
+                    agent_info["critic_info_stale_ratio"] = float(self._last_critic_info_stale_ratio)
+                    agent_info["critic_info_stale_step"] = float(self._last_critic_info_stale_step)
+                    row.append(agent_info)
+                out.append(row)
+            elif isinstance(info, dict):
+                agent_info = dict(info)
+                agent_info["critic_info_drop_ratio"] = float(self._last_critic_info_drop_ratio)
+                agent_info["critic_info_stale_ratio"] = float(self._last_critic_info_stale_ratio)
+                agent_info["critic_info_stale_step"] = float(self._last_critic_info_stale_step)
+                out.append(agent_info)
+            else:
+                out.append(info)
+        return out
+
     def reset(self):
         obs, share_obs, available_actions = self.env.reset()
         self._malicious_mask = None
+        self._share_obs_history = []
+        self._last_critic_info_drop_ratio = 0.0
+        self._last_critic_info_stale_ratio = 0.0
+        self._last_critic_info_stale_step = 0
         coeff = self._noise_coeff()
         eff_mal_prob = float(max(0.0, self.malicious_agent_prob) * coeff)
         if eff_mal_prob > 0.0 and self.n_agents > 0:
             self._malicious_mask = (self._rng.rand(self.n_agents) < eff_mal_prob)
         obs = self._apply_obs_noise(obs)
-        return obs, share_obs, available_actions
+        attacked_share_obs = self._apply_critic_info_attack(share_obs)
+        self._push_share_obs_history(share_obs)
+        return obs, attacked_share_obs, available_actions
 
     def step(self, actions):
         obs, share_obs, rewards, dones, infos, available_actions = self.env.step(actions)
         self._noise_step += 1
         obs = self._apply_obs_noise(obs)
+        attacked_share_obs = self._apply_critic_info_attack(share_obs)
+        self._push_share_obs_history(share_obs)
+        infos = self._annotate_infos(infos)
         if self.reward_mult != 1.0:
             rewards = (np.asarray(rewards, dtype=np.float32) * self.reward_mult).tolist()
-        return obs, share_obs, rewards, dones, infos, available_actions
+        return obs, attacked_share_obs, rewards, dones, infos, available_actions
 
     def close(self):
         return self.env.close()
@@ -225,12 +421,21 @@ def maybe_wrap_noise(env, *, start_at_full_noise: bool = False):
     malicious_obs_mode = _env_str("ONPOLICY_MALICIOUS_OBS_MODE", "replace").lower()
     noise_warmup_steps = int(_env_float("ONPOLICY_NOISE_WARMUP_STEPS", 0.0))
     reward_mult = _env_float("ONPOLICY_REWARD_MULT", 1.0)
+    critic_info_attack_enable = _env_bool("ONPOLICY_CRITIC_INFO_ATTACK_ENABLE", False)
+    critic_info_attack_mode = _env_str("ONPOLICY_CRITIC_INFO_ATTACK_MODE", "full").lower()
+    critic_info_drop_prob = _env_float("ONPOLICY_CRITIC_INFO_DROP_PROB", 0.0)
+    critic_info_stale_prob = _env_float("ONPOLICY_CRITIC_INFO_STALE_PROB", 0.0)
+    critic_info_stale_steps = int(_env_float("ONPOLICY_CRITIC_INFO_STALE_STEPS", 1.0))
+    critic_info_stale_steps_choices = _env_int_list("ONPOLICY_CRITIC_INFO_STALE_STEPS_CHOICES")
     if (
         obs_noise_std <= 0.0
         and packet_drop_prob <= 0.0
         and malicious_agent_prob <= 0.0
         and noise_warmup_steps <= 0
         and reward_mult == 1.0
+        and not critic_info_attack_enable
+        and critic_info_drop_prob <= 0.0
+        and critic_info_stale_prob <= 0.0
     ):
         return env
     return NoisyEnvWrapper(
@@ -243,6 +448,12 @@ def maybe_wrap_noise(env, *, start_at_full_noise: bool = False):
         noise_warmup_steps=noise_warmup_steps,
         start_at_full_noise=start_at_full_noise,
         reward_mult=reward_mult,
+        critic_info_attack_enable=critic_info_attack_enable,
+        critic_info_attack_mode=critic_info_attack_mode,
+        critic_info_drop_prob=critic_info_drop_prob,
+        critic_info_stale_prob=critic_info_stale_prob,
+        critic_info_stale_steps=critic_info_stale_steps,
+        critic_info_stale_steps_choices=critic_info_stale_steps_choices,
     )
 
 

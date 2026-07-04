@@ -159,6 +159,108 @@ class VITAAgent(torch.nn.Module):
             "route_w_prior": zero,
         }
 
+    def _binary_classification_stats(
+        self,
+        probs: torch.Tensor,
+        targets: torch.Tensor | None,
+        valid_mask: torch.Tensor,
+        *,
+        threshold: float = 0.5,
+    ) -> Dict[str, torch.Tensor]:
+        zero = self._zero_scalar(probs)
+        metrics = {
+            "malicious_acc": zero,
+            "malicious_precision": zero,
+            "malicious_recall": zero,
+            "malicious_f1": zero,
+            "malicious_pred_pos_rate": zero,
+            "malicious_target_pos_rate": zero,
+        }
+        if targets is None:
+            return metrics
+
+        flat_valid = valid_mask.bool()
+        if not bool(flat_valid.any()):
+            return metrics
+
+        scores = probs.squeeze(-1)[flat_valid].clamp(0.0, 1.0)
+        target = targets.squeeze(-1)[flat_valid].clamp(0.0, 1.0)
+        target_pos = target > threshold
+        pred_pos = scores > threshold
+
+        tp = (pred_pos & target_pos).float().sum()
+        fp = (pred_pos & (~target_pos)).float().sum()
+        fn = ((~pred_pos) & target_pos).float().sum()
+
+        metrics["malicious_acc"] = (pred_pos == target_pos).float().mean()
+        metrics["malicious_precision"] = tp / (tp + fp).clamp_min(1.0)
+        metrics["malicious_recall"] = tp / (tp + fn).clamp_min(1.0)
+        metrics["malicious_f1"] = (
+            2.0
+            * metrics["malicious_precision"]
+            * metrics["malicious_recall"]
+            / (metrics["malicious_precision"] + metrics["malicious_recall"]).clamp_min(1e-6)
+        )
+        metrics["malicious_pred_pos_rate"] = pred_pos.float().mean()
+        metrics["malicious_target_pos_rate"] = target_pos.float().mean()
+        return metrics
+
+    def _retention_diagnostics(
+        self,
+        keep_weights: torch.Tensor,
+        valid_mask: torch.Tensor,
+        *,
+        malicious_targets: torch.Tensor | None = None,
+        utility_targets: torch.Tensor | None = None,
+        useful_threshold: float = 0.5,
+    ) -> Dict[str, torch.Tensor]:
+        zero = self._zero_scalar(keep_weights)
+        metrics = {
+            "kept_malicious_ratio": zero,
+            "dropped_malicious_ratio": zero,
+            "malicious_keep_ratio": zero,
+            "clean_keep_ratio": zero,
+            "kept_utility_target_mean": zero,
+            "dropped_utility_target_mean": zero,
+            "useful_keep_ratio": zero,
+            "useless_keep_ratio": zero,
+        }
+
+        flat_valid = valid_mask.bool()
+        if not bool(flat_valid.any()):
+            return metrics
+
+        keep = keep_weights.squeeze(-1).clamp(0.0, 1.0)
+        valid_float = flat_valid.float()
+        keep = keep * valid_float
+        drop = (valid_float - keep).clamp(0.0, 1.0)
+
+        if malicious_targets is not None:
+            mal = malicious_targets.squeeze(-1).clamp(0.0, 1.0)
+            metrics["kept_malicious_ratio"] = (keep * mal).sum() / keep.sum().clamp_min(1.0)
+            metrics["dropped_malicious_ratio"] = (drop * mal).sum() / drop.sum().clamp_min(1.0)
+
+            mal_mask = (mal > 0.5) & flat_valid
+            clean_mask = (~(mal > 0.5)) & flat_valid
+            if bool(mal_mask.any()):
+                metrics["malicious_keep_ratio"] = keep[mal_mask].mean()
+            if bool(clean_mask.any()):
+                metrics["clean_keep_ratio"] = keep[clean_mask].mean()
+
+        if utility_targets is not None:
+            util = utility_targets.squeeze(-1).clamp(0.0, 1.0)
+            metrics["kept_utility_target_mean"] = (keep * util).sum() / keep.sum().clamp_min(1.0)
+            metrics["dropped_utility_target_mean"] = (drop * util).sum() / drop.sum().clamp_min(1.0)
+
+            useful_mask = (util > useful_threshold) & flat_valid
+            useless_mask = (~(util > useful_threshold)) & flat_valid
+            if bool(useful_mask.any()):
+                metrics["useful_keep_ratio"] = keep[useful_mask].mean()
+            if bool(useless_mask.any()):
+                metrics["useless_keep_ratio"] = keep[useless_mask].mean()
+
+        return metrics
+
     def _encode_neighbors(self, neighbor_seq: torch.Tensor) -> torch.Tensor:
         bsz, k, t, dim = neighbor_seq.shape
         flat = neighbor_seq.view(bsz * k, t, dim)
@@ -733,6 +835,12 @@ class VITAAgent(torch.nn.Module):
                 "malicious_score_mean": zero,
                 "malicious_score_mal": zero,
                 "malicious_score_clean": zero,
+                "malicious_acc": zero,
+                "malicious_precision": zero,
+                "malicious_recall": zero,
+                "malicious_f1": zero,
+                "malicious_pred_pos_rate": zero,
+                "malicious_target_pos_rate": zero,
                 "allocation_score_mean": zero,
                 "allocation_score_mal": zero,
                 "allocation_score_clean": zero,
@@ -741,6 +849,14 @@ class VITAAgent(torch.nn.Module):
                 "utility_score_mal": zero,
                 "utility_score_clean": zero,
                 "utility_malicious_gap": zero,
+                "kept_malicious_ratio": zero,
+                "dropped_malicious_ratio": zero,
+                "malicious_keep_ratio": zero,
+                "clean_keep_ratio": zero,
+                "kept_utility_target_mean": zero,
+                "dropped_utility_target_mean": zero,
+                "useful_keep_ratio": zero,
+                "useless_keep_ratio": zero,
                 "consistency_score_mean": zero,
                 "consistency_score_mal": zero,
                 "consistency_score_clean": zero,
@@ -811,7 +927,7 @@ class VITAAgent(torch.nn.Module):
         attn_trust_mask = allocation_scores * recv_mask + (1e-6 * (1.0 - recv_mask))
 
         utility_targets = None
-        if training and self.cfg.enable_trust:
+        if training:
             with torch.no_grad():
                 utility_targets = self._compute_counterfactual_utility(
                     trust_context,
@@ -879,6 +995,12 @@ class VITAAgent(torch.nn.Module):
         malicious_score_mean = zero
         malicious_score_mal = zero
         malicious_score_clean = zero
+        malicious_acc = zero
+        malicious_precision = zero
+        malicious_recall = zero
+        malicious_f1 = zero
+        malicious_pred_pos_rate = zero
+        malicious_target_pos_rate = zero
         allocation_score_mean = zero
         allocation_score_mal = zero
         allocation_score_clean = zero
@@ -887,6 +1009,14 @@ class VITAAgent(torch.nn.Module):
         utility_score_mal = zero
         utility_score_clean = zero
         utility_malicious_gap = zero
+        kept_malicious_ratio = zero
+        dropped_malicious_ratio = zero
+        malicious_keep_ratio = zero
+        clean_keep_ratio = zero
+        kept_utility_target_mean = zero
+        dropped_utility_target_mean = zero
+        useful_keep_ratio = zero
+        useless_keep_ratio = zero
         consistency_score_mean = zero
         consistency_score_mal = zero
         consistency_score_clean = zero
@@ -899,6 +1029,14 @@ class VITAAgent(torch.nn.Module):
             consistency_score_mean = consistency_score.squeeze(-1)[valid_mask].mean()
 
         if neighbor_malicious is not None:
+            cls_metrics = self._binary_classification_stats(malicious_prob, neighbor_malicious, valid_mask)
+            malicious_acc = cls_metrics["malicious_acc"]
+            malicious_precision = cls_metrics["malicious_precision"]
+            malicious_recall = cls_metrics["malicious_recall"]
+            malicious_f1 = cls_metrics["malicious_f1"]
+            malicious_pred_pos_rate = cls_metrics["malicious_pred_pos_rate"]
+            malicious_target_pos_rate = cls_metrics["malicious_target_pos_rate"]
+
             mal_mask = (neighbor_malicious > 0.5).squeeze(-1) & valid_mask
             if bool(valid_mask.any()):
                 comm_malicious_ratio = mal_mask.float().sum() / valid_mask.float().sum().clamp_min(1.0)
@@ -925,6 +1063,21 @@ class VITAAgent(torch.nn.Module):
                 utility_malicious_gap = utility_score_clean - utility_score_mal
                 consistency_malicious_gap = consistency_score_clean - consistency_score_mal
 
+        retention_metrics = self._retention_diagnostics(
+            aggregate_mask,
+            valid_mask,
+            malicious_targets=neighbor_malicious,
+            utility_targets=utility_targets,
+        )
+        kept_malicious_ratio = retention_metrics["kept_malicious_ratio"]
+        dropped_malicious_ratio = retention_metrics["dropped_malicious_ratio"]
+        malicious_keep_ratio = retention_metrics["malicious_keep_ratio"]
+        clean_keep_ratio = retention_metrics["clean_keep_ratio"]
+        kept_utility_target_mean = retention_metrics["kept_utility_target_mean"]
+        dropped_utility_target_mean = retention_metrics["dropped_utility_target_mean"]
+        useful_keep_ratio = retention_metrics["useful_keep_ratio"]
+        useless_keep_ratio = retention_metrics["useless_keep_ratio"]
+
         return {
             "comm_feat": comm_feat,
             "kl_loss": kl_loss,
@@ -944,6 +1097,12 @@ class VITAAgent(torch.nn.Module):
             "malicious_score_mean": malicious_score_mean,
             "malicious_score_mal": malicious_score_mal,
             "malicious_score_clean": malicious_score_clean,
+            "malicious_acc": malicious_acc,
+            "malicious_precision": malicious_precision,
+            "malicious_recall": malicious_recall,
+            "malicious_f1": malicious_f1,
+            "malicious_pred_pos_rate": malicious_pred_pos_rate,
+            "malicious_target_pos_rate": malicious_target_pos_rate,
             "allocation_score_mean": allocation_score_mean,
             "allocation_score_mal": allocation_score_mal,
             "allocation_score_clean": allocation_score_clean,
@@ -952,6 +1111,14 @@ class VITAAgent(torch.nn.Module):
             "utility_score_mal": utility_score_mal,
             "utility_score_clean": utility_score_clean,
             "utility_malicious_gap": utility_malicious_gap,
+            "kept_malicious_ratio": kept_malicious_ratio,
+            "dropped_malicious_ratio": dropped_malicious_ratio,
+            "malicious_keep_ratio": malicious_keep_ratio,
+            "clean_keep_ratio": clean_keep_ratio,
+            "kept_utility_target_mean": kept_utility_target_mean,
+            "dropped_utility_target_mean": dropped_utility_target_mean,
+            "useful_keep_ratio": useful_keep_ratio,
+            "useless_keep_ratio": useless_keep_ratio,
             "consistency_score_mean": consistency_score_mean,
             "consistency_score_mal": consistency_score_mal,
             "consistency_score_clean": consistency_score_clean,
