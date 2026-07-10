@@ -10,7 +10,7 @@ import torch.nn.functional as F
 
 
 class TrustPredictor(nn.Module):
-    """Trust estimator with confidence, maliciousness, and utility heads."""
+    """Trust estimator with node-trust, edge-trust, and optional utility heads."""
 
     def __init__(
         self,
@@ -25,6 +25,7 @@ class TrustPredictor(nn.Module):
         self.receiver_context_net = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.ReLU())
         self.pair_fusion = nn.Sequential(nn.Linear(hidden_dim * 3, hidden_dim), nn.ReLU())
         self.action_head = nn.Linear(hidden_dim, action_dim)
+        self.node_head = nn.Linear(hidden_dim, 1)
         self.malicious_head = nn.Linear(hidden_dim, 1)
         self.utility_head = nn.Linear(hidden_dim, 1)
         self.gamma = float(gamma)
@@ -35,13 +36,13 @@ class TrustPredictor(nn.Module):
         neighbor_feat: torch.Tensor,
         neighbor_uncertainty: torch.Tensor | None = None,
         receiver_context: torch.Tensor | None = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Predict trust without requiring labels at rollout time.
 
         The action head preserves the original confidence-based signal, while the
-        malicious and utility heads condition on both sender-side messages and the
-        receiver context. This helps separate true communication corruption from
-        harmless heterogeneity or battle-state-dependent exploration.
+        node and edge heads estimate sender credibility and pairwise edge
+        reliability. The utility head is retained for compatibility and optional
+        auxiliary supervision, but it is no longer required by the V2 trust path.
         """
         if neighbor_feat.dim() != 3:
             raise ValueError(f"Expected neighbor_feat to have shape [B, K, H], got {tuple(neighbor_feat.shape)}")
@@ -79,6 +80,7 @@ class TrustPredictor(nn.Module):
         entropy = entropy / denom
 
         confidence_trust = torch.exp(-self.gamma * entropy)
+        node_logits = self.node_head(sender_hidden)
         malicious_logits = self.malicious_head(hidden)
         utility_logits = self.utility_head(hidden)
-        return logits, confidence_trust.clamp(min=1e-6, max=1.0), malicious_logits, utility_logits
+        return logits, confidence_trust.clamp(min=1e-6, max=1.0), node_logits, malicious_logits, utility_logits

@@ -179,6 +179,7 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_vib_consistency_noise_std", str(vib_consistency_noise_std)]
         args += ["--vita_attn_bias_coef", str(_as_float(model_cfg.get("attn_bias_coef", 1.0), name="model.attn_bias_coef"))]
         args += ["--vita_trust_lambda", str(_as_float(model_cfg.get("trust_lambda", 0.1), name="model.trust_lambda"))]
+        args += ["--vita_trust_node_weight", str(_as_float(model_cfg.get("trust_node_weight", 1.0), name="model.trust_node_weight"))]
         args += ["--vita_trust_malicious_weight", str(_as_float(model_cfg.get("trust_malicious_weight", 1.0), name="model.trust_malicious_weight"))]
         args += ["--vita_trust_margin_weight", str(_as_float(model_cfg.get("trust_margin_weight", 0.5), name="model.trust_margin_weight"))]
         args += ["--vita_trust_margin", str(_as_float(model_cfg.get("trust_margin", 0.1), name="model.trust_margin"))]
@@ -221,6 +222,29 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
             _flag_store_true(args, "vita_trust_disable_utility_gate", True)
         args += ["--vita_trust_topk_k", str(_as_int(model_cfg.get("trust_topk_k", 0), name="model.trust_topk_k"))]
         args += ["--vita_trust_gate_threshold", str(_as_float(model_cfg.get("trust_gate_threshold", 0.0), name="model.trust_gate_threshold"))]
+        if bool(model_cfg.get("enable_node_attack", False)):
+            _flag_store_true(args, "vita_enable_node_attack", True)
+        args += ["--vita_node_attack_budget", str(_as_float(model_cfg.get("node_attack_budget", 0.0), name="model.node_attack_budget"))]
+        args += ["--vita_node_attack_perturb_scale", str(_as_float(model_cfg.get("node_attack_perturb_scale", 0.25), name="model.node_attack_perturb_scale"))]
+        if bool(model_cfg.get("enable_edge_attack", False)):
+            _flag_store_true(args, "vita_enable_edge_attack", True)
+        args += ["--vita_edge_attack_drop_budget", str(_as_float(model_cfg.get("edge_attack_drop_budget", 0.0), name="model.edge_attack_drop_budget"))]
+        args += ["--vita_edge_attack_stale_budget", str(_as_float(model_cfg.get("edge_attack_stale_budget", 0.0), name="model.edge_attack_stale_budget"))]
+        args += ["--vita_edge_attack_perturb_budget", str(_as_float(model_cfg.get("edge_attack_perturb_budget", 0.0), name="model.edge_attack_perturb_budget"))]
+        args += ["--vita_edge_attack_perturb_scale", str(_as_float(model_cfg.get("edge_attack_perturb_scale", 0.25), name="model.edge_attack_perturb_scale"))]
+        if bool(model_cfg.get("enable_dynamic_topk", False)):
+            _flag_store_true(args, "vita_enable_dynamic_topk", True)
+        args += ["--vita_dynamic_topk_min_k", str(_as_int(model_cfg.get("dynamic_topk_min_k", 1), name="model.dynamic_topk_min_k"))]
+        args += ["--vita_dynamic_topk_max_k", str(_as_int(model_cfg.get("dynamic_topk_max_k", 3), name="model.dynamic_topk_max_k"))]
+        args += ["--vita_dynamic_topk_tau", str(_as_float(model_cfg.get("dynamic_topk_tau", 0.25), name="model.dynamic_topk_tau"))]
+        args += ["--vita_dynamic_topk_budget_weight", str(_as_float(model_cfg.get("dynamic_topk_budget_weight", 0.1), name="model.dynamic_topk_budget_weight"))]
+        if bool(model_cfg.get("enable_receiver_threshold", False)):
+            _flag_store_true(args, "vita_enable_receiver_threshold", True)
+        args += ["--vita_receiver_threshold_min", str(_as_float(model_cfg.get("receiver_threshold_min", 0.05), name="model.receiver_threshold_min"))]
+        args += ["--vita_receiver_threshold_max", str(_as_float(model_cfg.get("receiver_threshold_max", 0.55), name="model.receiver_threshold_max"))]
+        args += ["--vita_receiver_threshold_temperature", str(_as_float(model_cfg.get("receiver_threshold_temperature", 0.15), name="model.receiver_threshold_temperature"))]
+        args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
+        args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
         _append_vita_belief_router_args(args, model_cfg)
 
         trust_warmup = _as_int(train_cfg.get("trust_warmup_updates", 0), name="train.trust_warmup_updates")
@@ -247,6 +271,16 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_latent_dim", str(message_dim)]
         args += ["--vita_comm_sight_range", str(_as_float(model_cfg.get("comm_sight_range", 0.0), name="model.comm_sight_range"))]
         args += ["--vita_max_neighbors", str(_as_int(model_cfg.get("max_neighbors", 4), name="model.max_neighbors"))]
+        if bool(model_cfg.get("enable_node_attack", False)):
+            _flag_store_true(args, "vita_enable_node_attack", True)
+        args += ["--vita_node_attack_budget", str(_as_float(model_cfg.get("node_attack_budget", 0.0), name="model.node_attack_budget"))]
+        args += ["--vita_node_attack_perturb_scale", str(_as_float(model_cfg.get("node_attack_perturb_scale", 0.25), name="model.node_attack_perturb_scale"))]
+        if bool(model_cfg.get("enable_edge_attack", False)):
+            _flag_store_true(args, "vita_enable_edge_attack", True)
+        args += ["--vita_edge_attack_drop_budget", str(_as_float(model_cfg.get("edge_attack_drop_budget", 0.0), name="model.edge_attack_drop_budget"))]
+        args += ["--vita_edge_attack_stale_budget", str(_as_float(model_cfg.get("edge_attack_stale_budget", 0.0), name="model.edge_attack_stale_budget"))]
+        args += ["--vita_edge_attack_perturb_budget", str(_as_float(model_cfg.get("edge_attack_perturb_budget", 0.0), name="model.edge_attack_perturb_budget"))]
+        args += ["--vita_edge_attack_perturb_scale", str(_as_float(model_cfg.get("edge_attack_perturb_scale", 0.25), name="model.edge_attack_perturb_scale"))]
         args += ["--tarmac_comm_passes", str(_as_int(model_cfg.get("comm_passes", 2), name="model.comm_passes"))]
         args += ["--tarmac_attn_dim", str(_as_int(model_cfg.get("attn_dim", 16), name="model.attn_dim"))]
         args += ["--tarmac_comm_dropout", str(_as_float(model_cfg.get("comm_dropout", 0.0), name="model.comm_dropout"))]
@@ -379,6 +413,7 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_vib_consistency_noise_std", str(vib_consistency_noise_std)]
         args += ["--vita_attn_bias_coef", str(_as_float(model_cfg.get("attn_bias_coef", 1.0), name="model.attn_bias_coef"))]
         args += ["--vita_trust_lambda", str(_as_float(model_cfg.get("trust_lambda", 0.1), name="model.trust_lambda"))]
+        args += ["--vita_trust_node_weight", str(_as_float(model_cfg.get("trust_node_weight", 1.0), name="model.trust_node_weight"))]
         args += ["--vita_trust_malicious_weight", str(_as_float(model_cfg.get("trust_malicious_weight", 1.0), name="model.trust_malicious_weight"))]
         args += ["--vita_trust_margin_weight", str(_as_float(model_cfg.get("trust_margin_weight", 0.5), name="model.trust_margin_weight"))]
         args += ["--vita_trust_margin", str(_as_float(model_cfg.get("trust_margin", 0.1), name="model.trust_margin"))]
@@ -421,6 +456,29 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
             _flag_store_true(args, "vita_trust_disable_utility_gate", True)
         args += ["--vita_trust_topk_k", str(_as_int(model_cfg.get("trust_topk_k", 0), name="model.trust_topk_k"))]
         args += ["--vita_trust_gate_threshold", str(_as_float(model_cfg.get("trust_gate_threshold", 0.0), name="model.trust_gate_threshold"))]
+        if bool(model_cfg.get("enable_node_attack", False)):
+            _flag_store_true(args, "vita_enable_node_attack", True)
+        args += ["--vita_node_attack_budget", str(_as_float(model_cfg.get("node_attack_budget", 0.0), name="model.node_attack_budget"))]
+        args += ["--vita_node_attack_perturb_scale", str(_as_float(model_cfg.get("node_attack_perturb_scale", 0.25), name="model.node_attack_perturb_scale"))]
+        if bool(model_cfg.get("enable_edge_attack", False)):
+            _flag_store_true(args, "vita_enable_edge_attack", True)
+        args += ["--vita_edge_attack_drop_budget", str(_as_float(model_cfg.get("edge_attack_drop_budget", 0.0), name="model.edge_attack_drop_budget"))]
+        args += ["--vita_edge_attack_stale_budget", str(_as_float(model_cfg.get("edge_attack_stale_budget", 0.0), name="model.edge_attack_stale_budget"))]
+        args += ["--vita_edge_attack_perturb_budget", str(_as_float(model_cfg.get("edge_attack_perturb_budget", 0.0), name="model.edge_attack_perturb_budget"))]
+        args += ["--vita_edge_attack_perturb_scale", str(_as_float(model_cfg.get("edge_attack_perturb_scale", 0.25), name="model.edge_attack_perturb_scale"))]
+        if bool(model_cfg.get("enable_dynamic_topk", False)):
+            _flag_store_true(args, "vita_enable_dynamic_topk", True)
+        args += ["--vita_dynamic_topk_min_k", str(_as_int(model_cfg.get("dynamic_topk_min_k", 1), name="model.dynamic_topk_min_k"))]
+        args += ["--vita_dynamic_topk_max_k", str(_as_int(model_cfg.get("dynamic_topk_max_k", 3), name="model.dynamic_topk_max_k"))]
+        args += ["--vita_dynamic_topk_tau", str(_as_float(model_cfg.get("dynamic_topk_tau", 0.25), name="model.dynamic_topk_tau"))]
+        args += ["--vita_dynamic_topk_budget_weight", str(_as_float(model_cfg.get("dynamic_topk_budget_weight", 0.1), name="model.dynamic_topk_budget_weight"))]
+        if bool(model_cfg.get("enable_receiver_threshold", False)):
+            _flag_store_true(args, "vita_enable_receiver_threshold", True)
+        args += ["--vita_receiver_threshold_min", str(_as_float(model_cfg.get("receiver_threshold_min", 0.05), name="model.receiver_threshold_min"))]
+        args += ["--vita_receiver_threshold_max", str(_as_float(model_cfg.get("receiver_threshold_max", 0.55), name="model.receiver_threshold_max"))]
+        args += ["--vita_receiver_threshold_temperature", str(_as_float(model_cfg.get("receiver_threshold_temperature", 0.15), name="model.receiver_threshold_temperature"))]
+        args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
+        args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
         _append_vita_belief_router_args(args, model_cfg)
 
         trust_warmup = _as_int(train_cfg.get("trust_warmup_updates", 0), name="train.trust_warmup_updates")

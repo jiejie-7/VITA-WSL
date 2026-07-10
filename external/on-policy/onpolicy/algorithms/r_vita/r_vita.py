@@ -284,6 +284,18 @@ class R_VITA:
             "consistency_score_mal": 0.0,
             "consistency_score_clean": 0.0,
             "consistency_malicious_gap": 0.0,
+            "node_attack_rate": 0.0,
+            "edge_attack_rate": 0.0,
+            "node_keep_mean": 0.0,
+            "edge_keep_mean": 0.0,
+            "attacked_node_keep_ratio": 0.0,
+            "attacked_edge_keep_ratio": 0.0,
+            "dynamic_k_mean": 0.0,
+            "dynamic_budget_mean": 0.0,
+            "topk_budget_loss": 0.0,
+            "receiver_threshold_mean": 0.0,
+            "receiver_keep_rate": 0.0,
+            "receiver_threshold_loss": 0.0,
             "comm_strength": 0.0,
             "trust_strength": 0.0,
             "comm_enabled": 0.0,
@@ -360,6 +372,18 @@ class R_VITA:
                 train_info["consistency_score_mal"] += float(debug.get("consistency_score_mal", 0.0))
                 train_info["consistency_score_clean"] += float(debug.get("consistency_score_clean", 0.0))
                 train_info["consistency_malicious_gap"] += float(debug.get("consistency_malicious_gap", 0.0))
+                train_info["node_attack_rate"] += float(debug.get("node_attack_rate", 0.0))
+                train_info["edge_attack_rate"] += float(debug.get("edge_attack_rate", 0.0))
+                train_info["node_keep_mean"] += float(debug.get("node_keep_mean", 0.0))
+                train_info["edge_keep_mean"] += float(debug.get("edge_keep_mean", 0.0))
+                train_info["attacked_node_keep_ratio"] += float(debug.get("attacked_node_keep_ratio", 0.0))
+                train_info["attacked_edge_keep_ratio"] += float(debug.get("attacked_edge_keep_ratio", 0.0))
+                train_info["dynamic_k_mean"] += float(debug.get("dynamic_k_mean", 0.0))
+                train_info["dynamic_budget_mean"] += float(debug.get("dynamic_budget_mean", 0.0))
+                train_info["topk_budget_loss"] += float(debug.get("topk_budget_loss", 0.0))
+                train_info["receiver_threshold_mean"] += float(debug.get("receiver_threshold_mean", 0.0))
+                train_info["receiver_keep_rate"] += float(debug.get("receiver_keep_rate", 0.0))
+                train_info["receiver_threshold_loss"] += float(debug.get("receiver_threshold_loss", 0.0))
                 train_info["comm_strength"] += float(debug.get("comm_strength", 0.0))
                 train_info["trust_strength"] += float(debug.get("trust_strength", 0.0))
                 train_info["comm_enabled"] += float(debug.get("comm_enabled", 0.0))

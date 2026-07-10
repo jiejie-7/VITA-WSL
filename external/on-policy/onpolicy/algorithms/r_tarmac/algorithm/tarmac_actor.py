@@ -7,6 +7,8 @@ import torch.nn.functional as F
 from onpolicy.algorithms.utils.distributions import FixedCategorical
 from onpolicy.algorithms.utils.util import check
 from onpolicy.utils.util import get_shape_from_obs_space
+from src.vita.components.edge_attack_model import EdgeAttackModel
+from src.vita.components.node_attack_model import NodeAttackModel
 
 
 class TarMACActor(nn.Module):
@@ -31,6 +33,9 @@ class TarMACActor(nn.Module):
         self.use_recurrent = bool(args.use_recurrent_policy or args.use_naive_recurrent_policy)
         self._use_policy_active_masks = bool(args.use_policy_active_masks)
         self.tpdv = dict(dtype=torch.float32, device=device)
+        self._joint_node_attack_enable = bool(getattr(args, "vita_enable_node_attack", False))
+        self._joint_edge_attack_enable = bool(getattr(args, "vita_enable_edge_attack", False))
+        self._joint_edge_stale_budget = float(max(0.0, getattr(args, "vita_edge_attack_stale_budget", 0.0)))
 
         obs_shape = get_shape_from_obs_space(obs_space)
         obs_dim = int(obs_shape[0])
@@ -53,6 +58,24 @@ class TarMACActor(nn.Module):
         self.state2key = nn.Linear(self.hidden_size, self.attn_dim)
         self.state2value = nn.Linear(self.hidden_size, self.hidden_size)
         self.action_head = nn.Linear(self.hidden_size, self.action_dim)
+        self.node_attacker = NodeAttackModel(
+            enable=self._joint_node_attack_enable,
+            attack_budget=float(max(0.0, getattr(args, "vita_node_attack_budget", 0.0))),
+            perturb_scale=float(max(0.0, getattr(args, "vita_node_attack_perturb_scale", 0.25))),
+        )
+        self.edge_attacker = EdgeAttackModel(
+            enable=self._joint_edge_attack_enable,
+            drop_budget=float(max(0.0, getattr(args, "vita_edge_attack_drop_budget", 0.0))),
+            stale_budget=self._joint_edge_stale_budget,
+            perturb_budget=float(max(0.0, getattr(args, "vita_edge_attack_perturb_budget", 0.0))),
+            perturb_scale=float(max(0.0, getattr(args, "vita_edge_attack_perturb_scale", 0.25))),
+        )
+
+        if self._joint_edge_stale_budget > 0.0:
+            raise NotImplementedError(
+                "TarMAC joint node-link alignment currently supports internal node attack plus edge drop/perturb only; "
+                "please set vita_edge_attack_stale_budget=0.0."
+            )
 
         self.to(device)
 
@@ -67,8 +90,6 @@ class TarMACActor(nn.Module):
         neighbor_obs,
         neighbor_masks,
         neighbor_rnn_states=None,
-        neighbor_channel_masks=None,
-        neighbor_channel_noise=None,
     ):
         if neighbor_obs is None or neighbor_masks is None:
             raise RuntimeError("TarMAC requires neighbor_obs and neighbor_masks.")
@@ -90,29 +111,67 @@ class TarMACActor(nn.Module):
         else:
             flat_neighbor_obs = neighbor_obs.reshape(batch_size * max_neighbors, -1)
             comm = self._encode_obs(flat_neighbor_obs).view(batch_size, max_neighbors, self.hidden_size)
+        comm = comm * neighbor_masks
+        return comm, neighbor_masks
 
-        effective_masks = neighbor_masks
+    def _match_channel_noise_dim(self, channel_noise):
+        if channel_noise.size(-1) < self.hidden_size:
+            pad = torch.zeros(
+                *channel_noise.shape[:-1],
+                self.hidden_size - channel_noise.size(-1),
+                dtype=channel_noise.dtype,
+                device=channel_noise.device,
+            )
+            channel_noise = torch.cat([channel_noise, pad], dim=-1)
+        elif channel_noise.size(-1) > self.hidden_size:
+            channel_noise = channel_noise[..., : self.hidden_size]
+        return channel_noise
+
+    def _apply_internal_joint_attacks(
+        self,
+        comm,
+        neighbor_masks,
+        receiver_context,
+        neighbor_channel_masks=None,
+        neighbor_channel_noise=None,
+        *,
+        training: bool,
+    ):
+        sender_masks = torch.nan_to_num(neighbor_masks.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+        node_attack_out = self.node_attacker(comm, sender_masks, training=training)
+        sender_comm = node_attack_out["attacked_feat"]
+        node_attack_mask = node_attack_out["attack_mask"] * sender_masks
+
+        recv_masks = sender_masks
         if neighbor_channel_masks is not None:
-            effective_masks = effective_masks * check(neighbor_channel_masks).to(**self.tpdv)
+            recv_masks = recv_masks * torch.nan_to_num(
+                neighbor_channel_masks.float(), nan=0.0, posinf=1.0, neginf=0.0
+            ).clamp(0.0, 1.0)
+
+        edge_attack_out = self.edge_attacker(
+            sender_comm,
+            sender_comm.detach(),
+            receiver_context,
+            recv_masks,
+            node_attack_mask=node_attack_mask,
+            training=training,
+        )
+        attacked_comm = edge_attack_out["attacked_messages"]
+        attacked_masks = edge_attack_out["attacked_mask"]
+        edge_attack_mask = edge_attack_out["attack_mask"] * recv_masks
 
         if neighbor_channel_noise is not None:
-            channel_noise = check(neighbor_channel_noise).to(**self.tpdv)
-            if channel_noise.size(-1) < self.hidden_size:
-                pad = torch.zeros(
-                    *channel_noise.shape[:-1],
-                    self.hidden_size - channel_noise.size(-1),
-                    dtype=channel_noise.dtype,
-                    device=channel_noise.device,
-                )
-                channel_noise = torch.cat([channel_noise, pad], dim=-1)
-            elif channel_noise.size(-1) > self.hidden_size:
-                channel_noise = channel_noise[..., : self.hidden_size]
-            # MAGIC injects communication noise into the communicated hidden vector
-            # before query/key/value projection.
-            comm = comm + channel_noise
+            channel_noise = self._match_channel_noise_dim(neighbor_channel_noise)
+            attacked_comm = attacked_comm + channel_noise * attacked_masks
 
-        comm = comm * effective_masks
-        return comm, neighbor_masks, effective_masks
+        attacked_comm = attacked_comm * attacked_masks
+        debug = {
+            "comm_env_neighbors": sender_masks.squeeze(-1).sum(dim=-1).mean(),
+            "comm_effective_neighbors": attacked_masks.squeeze(-1).sum(dim=-1).mean(),
+            "node_attack_rate": node_attack_mask.mean(),
+            "edge_attack_rate": edge_attack_mask.mean(),
+        }
+        return attacked_comm, attacked_masks, debug
 
     def _magic_tarmac_update(
         self,
@@ -124,13 +183,20 @@ class TarMACActor(nn.Module):
         neighbor_rnn_states=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
+        training: bool = False,
     ):
-        neighbor_comm, env_masks, effective_masks = self._prepare_neighbor_comm(
+        base_neighbor_comm, env_masks = self._prepare_neighbor_comm(
             neighbor_obs,
             neighbor_masks,
             neighbor_rnn_states,
+        )
+        neighbor_comm, effective_masks, attack_debug = self._apply_internal_joint_attacks(
+            base_neighbor_comm,
+            env_masks,
+            hidden_state,
             neighbor_channel_masks,
             neighbor_channel_noise,
+            training=training,
         )
 
         valid = effective_masks.squeeze(-1) > 0.5
@@ -162,11 +228,13 @@ class TarMACActor(nn.Module):
             attn_entropy = -(attn * torch.log(attn.clamp_min(1e-8))).sum(dim=-1)
 
         debug = {
-            "comm_env_neighbors": env_masks.squeeze(-1).sum(dim=-1).mean(),
-            "comm_effective_neighbors": effective_masks.squeeze(-1).sum(dim=-1).mean(),
+            "comm_env_neighbors": attack_debug["comm_env_neighbors"],
+            "comm_effective_neighbors": attack_debug["comm_effective_neighbors"],
             "comm_attention_entropy": attn_entropy[has_neighbor.squeeze(-1)].mean()
             if has_neighbor.any()
             else encoded_obs.new_tensor(0.0),
+            "node_attack_rate": attack_debug["node_attack_rate"],
+            "edge_attack_rate": attack_debug["edge_attack_rate"],
         }
         return hidden_state, cell_state, debug
 
@@ -180,6 +248,7 @@ class TarMACActor(nn.Module):
         neighbor_rnn_states=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
+        training: bool = False,
     ):
         encoded_obs = self._encode_obs(obs)
         if self.use_recurrent:
@@ -204,6 +273,7 @@ class TarMACActor(nn.Module):
             neighbor_rnn_states,
             neighbor_channel_masks,
             neighbor_channel_noise,
+            training=training,
         )
         if self.use_recurrent:
             if rnn_states.dim() == 3 and rnn_states.size(1) > 1:
@@ -224,6 +294,7 @@ class TarMACActor(nn.Module):
         neighbor_rnn_states=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
+        training: bool = False,
     ):
         n_batch = int(rnn_states.size(0))
         if obs.size(0) % n_batch != 0:
@@ -261,6 +332,8 @@ class TarMACActor(nn.Module):
             "comm_env_neighbors": [],
             "comm_effective_neighbors": [],
             "comm_attention_entropy": [],
+            "node_attack_rate": [],
+            "edge_attack_rate": [],
         }
 
         for t in range(t_steps):
@@ -276,6 +349,7 @@ class TarMACActor(nn.Module):
                 None if neighbor_rnn_states is None else neighbor_rnn_states[t],
                 None if neighbor_channel_masks is None else neighbor_channel_masks[t],
                 None if neighbor_channel_noise is None else neighbor_channel_noise[t],
+                training=training,
             )
             features.append(hidden_state)
             for key in debug_accum:
@@ -299,6 +373,7 @@ class TarMACActor(nn.Module):
         neighbor_rnn_states=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
+        training: bool = False,
     ):
         obs = check(obs).to(**self.tpdv)
         rnn_states = check(rnn_states).to(**self.tpdv)
@@ -322,6 +397,7 @@ class TarMACActor(nn.Module):
                 neighbor_rnn_states,
                 neighbor_channel_masks,
                 neighbor_channel_noise,
+                training=training,
             )
         return self._sequence_features(
             obs,
@@ -332,6 +408,7 @@ class TarMACActor(nn.Module):
             neighbor_rnn_states,
             neighbor_channel_masks,
             neighbor_channel_noise,
+            training=training,
         )
 
     def _distribution(self, features, available_actions=None):
@@ -363,6 +440,7 @@ class TarMACActor(nn.Module):
             neighbor_rnn_states,
             neighbor_channel_masks,
             neighbor_channel_noise,
+            training=False,
         )
         dist = self._distribution(features, available_actions)
         actions = dist.mode() if deterministic else dist.sample()
@@ -392,6 +470,7 @@ class TarMACActor(nn.Module):
             neighbor_rnn_states,
             neighbor_channel_masks,
             neighbor_channel_noise,
+            training=True,
         )
         action = check(action).to(device=features.device)
         dist = self._distribution(features, available_actions)

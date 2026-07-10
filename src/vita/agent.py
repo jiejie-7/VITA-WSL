@@ -7,7 +7,16 @@ import torch
 import torch.nn.functional as F
 from torch.distributions import Categorical
 
-from .components import FeatureEncoder, VIBGATLayer, GatedResidualBlock, TrustPredictor
+from .components import (
+    DynamicTopKRouter,
+    EdgeAttackModel,
+    FeatureEncoder,
+    GatedResidualBlock,
+    NodeAttackModel,
+    ReceiverThresholdRouter,
+    TrustPredictor,
+    VIBGATLayer,
+)
 
 
 @dataclass
@@ -23,6 +32,7 @@ class VITAAgentConfig:
     vib_consistency_weight: float = 0.0
     vib_consistency_noise_std: float = 0.0
     trust_lambda: float = 0.1
+    trust_node_weight: float = 1.0
     trust_malicious_weight: float = 1.0
     trust_margin_weight: float = 0.5
     trust_margin: float = 0.1
@@ -65,6 +75,25 @@ class VITAAgentConfig:
     belief_router_social_cap: float = 0.6
     belief_prior_loss_weight: float = 0.0
     belief_prior_loss_min_conf: float = 0.05
+    enable_node_attack: bool = False
+    node_attack_budget: float = 0.0
+    node_attack_perturb_scale: float = 0.25
+    enable_edge_attack: bool = False
+    edge_attack_drop_budget: float = 0.0
+    edge_attack_stale_budget: float = 0.0
+    edge_attack_perturb_budget: float = 0.0
+    edge_attack_perturb_scale: float = 0.25
+    enable_dynamic_topk: bool = False
+    dynamic_topk_min_k: int = 1
+    dynamic_topk_max_k: int = 3
+    dynamic_topk_tau: float = 0.25
+    dynamic_topk_budget_weight: float = 0.1
+    enable_receiver_threshold: bool = False
+    receiver_threshold_min: float = 0.05
+    receiver_threshold_max: float = 0.55
+    receiver_threshold_temperature: float = 0.15
+    receiver_threshold_target_keep_rate: float = 0.4
+    receiver_threshold_keep_weight: float = 0.0
 
 
 class VITAAgent(torch.nn.Module):
@@ -88,6 +117,32 @@ class VITAAgent(torch.nn.Module):
             cfg.attn_bias_coef,
             cfg.kl_free_bits,
             attention_only=cfg.attention_only,
+        )
+        self.node_attacker = NodeAttackModel(
+            enable=cfg.enable_node_attack,
+            attack_budget=cfg.node_attack_budget,
+            perturb_scale=cfg.node_attack_perturb_scale,
+        )
+        self.edge_attacker = EdgeAttackModel(
+            enable=cfg.enable_edge_attack,
+            drop_budget=cfg.edge_attack_drop_budget,
+            stale_budget=cfg.edge_attack_stale_budget,
+            perturb_budget=cfg.edge_attack_perturb_budget,
+            perturb_scale=cfg.edge_attack_perturb_scale,
+        )
+        self.dynamic_topk_router = DynamicTopKRouter(
+            cfg.hidden_dim,
+            enable=cfg.enable_dynamic_topk,
+            min_k=cfg.dynamic_topk_min_k,
+            max_k=cfg.dynamic_topk_max_k,
+            tau=cfg.dynamic_topk_tau,
+        )
+        self.receiver_threshold_router = ReceiverThresholdRouter(
+            cfg.hidden_dim,
+            enable=cfg.enable_receiver_threshold,
+            min_threshold=cfg.receiver_threshold_min,
+            max_threshold=cfg.receiver_threshold_max,
+            temperature=cfg.receiver_threshold_temperature,
         )
         self.residual = GatedResidualBlock(cfg.hidden_dim)
         self.neighbor_norm = torch.nn.LayerNorm(cfg.hidden_dim)
@@ -117,9 +172,20 @@ class VITAAgent(torch.nn.Module):
     def load_state_dict(self, state_dict, strict: bool = True):
         has_trust = any(key.startswith("trust_predictor.") for key in state_dict)
         has_utility_head = any(key.startswith("trust_predictor.utility_head.") for key in state_dict)
+        has_node_head = any(key.startswith("trust_predictor.node_head.") for key in state_dict)
         has_receiver_ctx = any(key.startswith("trust_predictor.receiver_context_net.") for key in state_dict)
         has_pair_fusion = any(key.startswith("trust_predictor.pair_fusion.") for key in state_dict)
-        if (not has_trust) or (not has_utility_head) or (not has_receiver_ctx) or (not has_pair_fusion):
+        has_dynamic_router = any(key.startswith("dynamic_topk_router.") for key in state_dict)
+        has_threshold_router = any(key.startswith("receiver_threshold_router.") for key in state_dict)
+        if (
+            (not has_trust)
+            or (not has_utility_head)
+            or (not has_node_head)
+            or (not has_receiver_ctx)
+            or (not has_pair_fusion)
+            or (not has_dynamic_router)
+            or (not has_threshold_router)
+        ):
             return super().load_state_dict(state_dict, strict=False)
         return super().load_state_dict(state_dict, strict=strict)
 
@@ -268,6 +334,12 @@ class VITAAgent(torch.nn.Module):
         feat = self.neighbor_norm(feat)
         return feat.view(bsz, k, -1)
 
+    def _encode_stale_neighbors(self, neighbor_seq: torch.Tensor) -> torch.Tensor:
+        if neighbor_seq.size(2) <= 1:
+            return self._encode_neighbors(neighbor_seq)
+        stale_seq = neighbor_seq[:, :, :-1, :]
+        return self._encode_neighbors(stale_seq)
+
     def _predict_prior(
         self,
         rnn_states_actor: torch.Tensor,
@@ -364,7 +436,9 @@ class VITAAgent(torch.nn.Module):
         edge_reliability = comm_out.get("edge_reliability")
         edge_malicious_prob = comm_out.get("edge_malicious_prob")
         edge_consistency = comm_out.get("edge_consistency")
-        edge_valid = comm_out.get("edge_valid_mask")
+        edge_valid = comm_out.get("edge_allocation")
+        if edge_valid is None:
+            edge_valid = comm_out.get("edge_valid_mask")
         if edge_reliability is None or edge_valid is None:
             comm_conf = torch.zeros_like(self_conf)
         else:
@@ -509,12 +583,12 @@ class VITAAgent(torch.nn.Module):
         direction_scale = direction.abs().mean(dim=-1, keepdim=True).clamp_min(1e-6)
         delta = noise_std * direction / direction_scale
 
-        logits_pos, _, malicious_pos, _ = self.trust_predictor(
+        logits_pos, _, _, malicious_pos, _ = self.trust_predictor(
             recv_feat + delta,
             neighbor_uncertainty,
             receiver_context=self_feat,
         )
-        logits_neg, _, malicious_neg, _ = self.trust_predictor(
+        logits_neg, _, _, malicious_neg, _ = self.trust_predictor(
             recv_feat - delta,
             neighbor_uncertainty,
             receiver_context=self_feat,
@@ -545,27 +619,42 @@ class VITAAgent(torch.nn.Module):
         self_feat: torch.Tensor,
         recv_feat: torch.Tensor,
         neighbor_uncertainty: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        trust_logits, confidence_trust, malicious_logits, utility_logits = self.trust_predictor(
+    ) -> Tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+    ]:
+        trust_logits, confidence_trust, node_logits, malicious_logits, utility_logits = self.trust_predictor(
             recv_feat,
             neighbor_uncertainty,
             receiver_context=self_feat,
         )
+        node_malicious_prob = torch.sigmoid(node_logits).clamp(0.0, 1.0)
         malicious_prob = torch.sigmoid(malicious_logits).clamp(0.0, 1.0)
         confidence_trust = confidence_trust.clamp(1e-6, 1.0)
         mix = float(max(0.0, min(1.0, getattr(self.cfg, "trust_reliability_mix", 0.5))))
         malicious_gate_coef = float(max(0.0, getattr(self.cfg, "trust_malicious_gate_coef", 1.0)))
+        node_keep = (1.0 - node_malicious_prob).clamp(0.0, 1.0)
         malicious_gate = (1.0 - malicious_gate_coef * malicious_prob).clamp(0.0, 1.0)
         utility_score = torch.sigmoid(utility_logits).clamp(0.0, 1.0)
-        base_reliability = ((1.0 - mix) * confidence_trust + mix * malicious_gate).clamp(1e-6, 1.0)
+        edge_keep = ((1.0 - mix) * confidence_trust + mix * malicious_gate).clamp(1e-6, 1.0)
 
         consistency_mix = float(max(0.0, min(1.0, getattr(self.cfg, "trust_consistency_mix", 0.0))))
         consistency_score = self._compute_consistency_score(self_feat, recv_feat, neighbor_uncertainty)
-        gate_reliability = ((1.0 - consistency_mix) * base_reliability + consistency_mix * consistency_score).clamp(
+        edge_reliability = ((1.0 - consistency_mix) * edge_keep + consistency_mix * consistency_score).clamp(
             1e-6, 1.0
         )
+        gate_reliability = (node_keep * edge_reliability).clamp(1e-6, 1.0)
 
-        if bool(getattr(self.cfg, "trust_use_utility_for_gate", True)):
+        if bool(getattr(self.cfg, "enable_receiver_threshold", False)):
+            reliability = gate_reliability
+        elif bool(getattr(self.cfg, "trust_use_utility_for_gate", True)):
             utility_mix = float(max(0.0, min(1.0, getattr(self.cfg, "trust_utility_mix", 0.6))))
             if bool(getattr(self.cfg, "trust_gate_product", False)):
                 reliability = gate_reliability * ((1.0 - utility_mix) + utility_mix * utility_score)
@@ -574,7 +663,17 @@ class VITAAgent(torch.nn.Module):
         else:
             reliability = gate_reliability
         reliability = reliability.clamp(1e-6, 1.0)
-        return trust_logits, malicious_logits, utility_logits, reliability, utility_score, consistency_score
+        return (
+            trust_logits,
+            node_logits,
+            malicious_logits,
+            utility_logits,
+            reliability,
+            node_keep,
+            edge_reliability,
+            utility_score,
+            consistency_score,
+        )
 
     def _compute_allocation(self, utility_scores: torch.Tensor) -> torch.Tensor:
         utility_scores = utility_scores.clamp(1e-6, 1.0)
@@ -644,13 +743,17 @@ class VITAAgent(torch.nn.Module):
     def _trust_loss(
         self,
         trust_logits: torch.Tensor,
+        node_logits: torch.Tensor | None,
         malicious_logits: torch.Tensor,
         utility_logits: torch.Tensor | None,
         neighbor_next_actions: torch.Tensor | None,
         neighbor_mask: torch.Tensor | None = None,
-        neighbor_malicious: torch.Tensor | None = None,
+        edge_targets: torch.Tensor | None = None,
+        node_targets: torch.Tensor | None = None,
         utility_targets: torch.Tensor | None = None,
         consistency_scores: torch.Tensor | None = None,
+        node_supervision_mask: torch.Tensor | None = None,
+        edge_supervision_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         loss = self._zero_scalar(trust_logits)
 
@@ -667,7 +770,26 @@ class VITAAgent(torch.nn.Module):
                 ce = ce / denom
                 loss = loss + action_weight * (ce * valid.float()).sum() / valid.float().sum().clamp_min(1.0)
 
-        if neighbor_malicious is None:
+        if node_logits is not None and node_targets is not None:
+            node_mask = torch.ones_like(node_logits, dtype=torch.bool)
+            supervision_mask = node_supervision_mask if node_supervision_mask is not None else neighbor_mask
+            if supervision_mask is not None:
+                node_mask = node_mask & (supervision_mask > 0.5)
+            if bool(node_mask.any()):
+                node_target = node_targets.clamp(0.0, 1.0)
+                pos = node_target[node_mask].sum().clamp_min(1.0)
+                neg = ((1.0 - node_target)[node_mask]).sum().clamp_min(1.0)
+                pos_weight = (neg / pos).detach()
+                node_bce = F.binary_cross_entropy_with_logits(
+                    node_logits,
+                    node_target,
+                    reduction="none",
+                    pos_weight=pos_weight,
+                )
+                node_weight = float(getattr(self.cfg, "trust_node_weight", 1.0))
+                loss = loss + node_weight * (node_bce * node_mask.float()).sum() / node_mask.float().sum().clamp_min(1.0)
+
+        if edge_targets is None:
             if utility_logits is not None and utility_targets is not None:
                 util_mask = torch.ones_like(utility_logits, dtype=torch.bool)
                 if neighbor_mask is not None:
@@ -686,12 +808,13 @@ class VITAAgent(torch.nn.Module):
             return loss
 
         mal_mask = torch.ones_like(malicious_logits, dtype=torch.bool)
-        if neighbor_mask is not None:
-            mal_mask = mal_mask & (neighbor_mask > 0.5)
+        supervision_mask = edge_supervision_mask if edge_supervision_mask is not None else neighbor_mask
+        if supervision_mask is not None:
+            mal_mask = mal_mask & (supervision_mask > 0.5)
         if not bool(mal_mask.any()):
             return loss
 
-        target = neighbor_malicious.clamp(0.0, 1.0)
+        target = edge_targets.clamp(0.0, 1.0)
         pos = target[mal_mask].sum().clamp_min(1.0)
         neg = ((1.0 - target)[mal_mask]).sum().clamp_min(1.0)
         pos_weight = (neg / pos).detach()
@@ -807,6 +930,7 @@ class VITAAgent(torch.nn.Module):
         neighbor_malicious: torch.Tensor | None,
         avail_actions: torch.Tensor | None,
         receiver_context: torch.Tensor | None = None,
+        receiver_self_conf: torch.Tensor | None = None,
         *,
         deterministic: bool,
         training: bool,
@@ -861,6 +985,18 @@ class VITAAgent(torch.nn.Module):
                 "consistency_score_mal": zero,
                 "consistency_score_clean": zero,
                 "consistency_malicious_gap": zero,
+                "node_attack_rate": zero,
+                "edge_attack_rate": zero,
+                "node_keep_mean": zero,
+                "edge_keep_mean": zero,
+                "attacked_node_keep_ratio": zero,
+                "attacked_edge_keep_ratio": zero,
+                "dynamic_k_mean": zero,
+                "dynamic_budget_mean": zero,
+                "topk_budget_loss": zero,
+                "receiver_threshold_mean": zero,
+                "receiver_keep_rate": zero,
+                "receiver_threshold_loss": zero,
                 "edge_reliability": edge_zeros,
                 "edge_allocation": edge_zeros,
                 "edge_utility": edge_zeros,
@@ -869,9 +1005,15 @@ class VITAAgent(torch.nn.Module):
                 "edge_valid_mask": edge_zeros,
             }
 
-        neighbor_feat = self._encode_neighbors(neighbor_seq)
+        neighbor_feat_clean = self._encode_neighbors(neighbor_seq)
         if neighbor_mask is None:
-            neighbor_mask = torch.ones(neighbor_feat.size(0), neighbor_feat.size(1), 1, device=neighbor_feat.device, dtype=neighbor_feat.dtype)
+            neighbor_mask = torch.ones(
+                neighbor_feat_clean.size(0),
+                neighbor_feat_clean.size(1),
+                1,
+                device=neighbor_feat_clean.device,
+                dtype=neighbor_feat_clean.dtype,
+            )
         sender_mask = torch.nan_to_num(neighbor_mask.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
         if channel_mask is None:
             recv_mask = sender_mask
@@ -879,8 +1021,15 @@ class VITAAgent(torch.nn.Module):
             recv_mask = torch.nan_to_num(channel_mask.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
             recv_mask = recv_mask * sender_mask
 
+        node_attack_out = self.node_attacker(neighbor_feat_clean, sender_mask, training=training)
+        neighbor_feat = node_attack_out["attacked_feat"]
+        node_attack_mask = node_attack_out["attack_mask"] * sender_mask
+
+        stale_neighbor_feat = self._encode_stale_neighbors(neighbor_seq)
+
         if bool(self.cfg.bypass_vib):
             sender_messages = neighbor_feat
+            stale_messages = stale_neighbor_feat
             kl_loss = self._zero_scalar(self_feat)
             kl_raw = self._zero_scalar(self_feat)
             sender_uncertainty = torch.zeros(
@@ -894,47 +1043,140 @@ class VITAAgent(torch.nn.Module):
                 sender_mask,
                 deterministic=deterministic,
             )
+            stale_messages = self.vib_gat.encode_mean_latent(stale_neighbor_feat)
         if training and not bool(self.cfg.bypass_vib):
             vib_consistency_loss, vib_consistency_raw = self._vib_consistency_loss(neighbor_seq, sender_mask)
         else:
             vib_consistency_loss = self._zero_scalar(self_feat)
             vib_consistency_raw = self._zero_scalar(self_feat)
-        if channel_noise is None:
-            recv_messages = sender_messages
-        else:
+
+        trust_context = receiver_context if receiver_context is not None else self_feat
+        edge_attack_out = self.edge_attacker(
+            sender_messages,
+            stale_messages,
+            trust_context,
+            recv_mask,
+            node_attack_mask=node_attack_mask,
+            training=training,
+        )
+        recv_messages = edge_attack_out["attacked_messages"]
+        attacked_recv_mask = edge_attack_out["attacked_mask"]
+        edge_attack_mask = edge_attack_out["attack_mask"] * recv_mask
+        combined_edge_targets = edge_attack_mask
+        if neighbor_malicious is not None:
+            combined_edge_targets = torch.maximum(combined_edge_targets, neighbor_malicious.clamp(0.0, 1.0))
+
+        if channel_noise is not None:
             if channel_noise.size(-1) != sender_messages.size(-1):
                 raise ValueError(
                     f"channel_noise dim {channel_noise.size(-1)} does not match message dim {sender_messages.size(-1)}. "
                     "For bypass_vib, set model.latent_dim to model.hidden_dim."
                 )
-            recv_messages = sender_messages + torch.nan_to_num(channel_noise, nan=0.0, posinf=0.0, neginf=0.0)
-        recv_messages = recv_messages * recv_mask
+            recv_messages = recv_messages + torch.nan_to_num(channel_noise, nan=0.0, posinf=0.0, neginf=0.0) * attacked_recv_mask
+        recv_messages = recv_messages * attacked_recv_mask
         if bool(self.cfg.bypass_vib):
             recv_feat = recv_messages
         else:
             recv_feat = self.vib_gat.decode_messages(recv_messages)
 
-        trust_context = receiver_context if receiver_context is not None else self_feat
-        trust_logits, malicious_logits, utility_logits, reliability, utility_score, consistency_score = self._compute_utility(
+        (
+            trust_logits,
+            node_logits,
+            malicious_logits,
+            utility_logits,
+            reliability,
+            node_keep,
+            edge_keep,
+            utility_score,
+            consistency_score,
+        ) = self._compute_utility(
             trust_context,
             recv_feat,
             sender_uncertainty,
         )
-        allocation_source = utility_score if bool(getattr(self.cfg, "trust_decouple_allocation", False)) else reliability
-        raw_allocation = self._compute_allocation(allocation_source)
-        raw_allocation = raw_allocation * recv_mask
-        allocation_scores, aggregate_mask = self._blend_allocation(raw_allocation, recv_mask, gate_scores=reliability)
-        attn_trust_mask = allocation_scores * recv_mask + (1e-6 * (1.0 - recv_mask))
+        edge_gate_scores = (node_keep * edge_keep).clamp(1e-6, 1.0) * attacked_recv_mask
+
+        topk_budget_loss = self._zero_scalar(self_feat)
+        dynamic_k_mean = attacked_recv_mask.squeeze(-1).sum(dim=-1).mean()
+        dynamic_budget_mean = torch.ones_like(dynamic_k_mean)
+        receiver_threshold_mean = self._zero_scalar(self_feat)
+        receiver_keep_rate = self._zero_scalar(self_feat)
+        receiver_threshold_loss = self._zero_scalar(self_feat)
+        if receiver_self_conf is None:
+            receiver_self_conf = torch.ones(
+                self_feat.size(0),
+                1,
+                device=self_feat.device,
+                dtype=self_feat.dtype,
+            )
+
+        use_receiver_threshold = bool(getattr(self.cfg, "enable_receiver_threshold", False))
+        if use_receiver_threshold:
+            threshold_out = self.receiver_threshold_router(
+                receiver_self_conf.detach(),
+                trust_context,
+                node_keep.detach(),
+                edge_keep.detach(),
+                attacked_recv_mask,
+            )
+            gate_scores = threshold_out["soft_gate"]
+            dynamic_k_mean = self._zero_scalar(self_feat)
+            dynamic_budget_mean = self._zero_scalar(self_feat)
+            receiver_threshold_mean = threshold_out["threshold"].mean()
+            receiver_keep_rate = threshold_out["keep_rate_soft"].mean()
+            keep_weight = float(max(0.0, getattr(self.cfg, "receiver_threshold_keep_weight", 0.0)))
+            if training and keep_weight > 0.0:
+                target = float(max(0.0, min(1.0, getattr(self.cfg, "receiver_threshold_target_keep_rate", 0.35))))
+                target_tensor = torch.full_like(threshold_out["keep_rate_soft"], target)
+                receiver_threshold_loss = keep_weight * F.mse_loss(threshold_out["keep_rate_soft"], target_tensor)
+            aggregate_mask = gate_scores
+            attn_trust_mask = (reliability * gate_scores).clamp(0.0, 1.0)
+        elif bool(getattr(self.cfg, "enable_dynamic_topk", False)):
+            allocation_source = utility_score if bool(getattr(self.cfg, "trust_decouple_allocation", False)) else reliability
+            raw_allocation = self._compute_allocation(allocation_source)
+            raw_allocation = raw_allocation * attacked_recv_mask
+            topk_out = self.dynamic_topk_router(
+                receiver_self_conf.detach(),
+                trust_context,
+                node_keep.detach(),
+                edge_keep.detach(),
+                attacked_recv_mask,
+                training=training,
+            )
+            dynamic_mask = topk_out["soft_mask"] if training else topk_out["hard_mask"]
+            dynamic_k_mean = topk_out["selected_hard_k"].mean()
+            dynamic_budget_mean = topk_out["desired_k"].mean()
+            budget_weight = float(max(0.0, getattr(self.cfg, "dynamic_topk_budget_weight", 0.0)))
+            if training and budget_weight > 0.0:
+                topk_budget_loss = budget_weight * F.mse_loss(
+                    topk_out["desired_k"],
+                    topk_out["selected_soft_k"].detach(),
+                )
+            gate_scores = edge_gate_scores * dynamic_mask
+            trust_branch = raw_allocation * gate_scores
+            allocation_scores = (
+                (1.0 - float(self.trust_strength)) * attacked_recv_mask
+                + float(self.trust_strength) * trust_branch
+            ).clamp(0.0, 1.0)
+            aggregate_mask = allocation_scores
+            attn_trust_mask = allocation_scores * attacked_recv_mask + (1e-6 * (1.0 - attacked_recv_mask))
+        else:
+            allocation_source = utility_score if bool(getattr(self.cfg, "trust_decouple_allocation", False)) else reliability
+            raw_allocation = self._compute_allocation(allocation_source)
+            raw_allocation = raw_allocation * attacked_recv_mask
+            allocation_scores, aggregate_mask = self._blend_allocation(raw_allocation, attacked_recv_mask, gate_scores=edge_gate_scores)
+            attn_trust_mask = allocation_scores * attacked_recv_mask + (1e-6 * (1.0 - attacked_recv_mask))
 
         utility_targets = None
-        if training:
+        cf_weight = float(max(0.0, getattr(self.cfg, "trust_counterfactual_weight", 1.0)))
+        if training and cf_weight > 0.0 and (not use_receiver_threshold):
             with torch.no_grad():
                 utility_targets = self._compute_counterfactual_utility(
                     trust_context,
                     recv_messages,
-                    recv_mask,
-                    recv_mask,
-                    recv_mask,
+                    attacked_recv_mask,
+                    aggregate_mask,
+                    attacked_recv_mask,
                     recv_feat,
                     avail_actions,
                 )
@@ -957,36 +1199,34 @@ class VITAAgent(torch.nn.Module):
         if training and self.cfg.enable_trust:
             trust_loss = self._trust_loss(
                 trust_logits,
+                node_logits,
                 malicious_logits,
                 utility_logits,
                 neighbor_next_actions,
-                neighbor_mask=recv_mask,
-                neighbor_malicious=neighbor_malicious,
+                neighbor_mask=attacked_recv_mask,
+                edge_targets=combined_edge_targets,
+                node_targets=node_attack_mask,
                 utility_targets=utility_targets,
                 consistency_scores=consistency_score,
+                node_supervision_mask=recv_mask,
+                edge_supervision_mask=recv_mask,
             )
+            trust_loss = trust_loss + topk_budget_loss + receiver_threshold_loss
 
-        valid_mask = (recv_mask > 0.5).squeeze(-1)
+        candidate_valid_mask = (recv_mask > 0.5).squeeze(-1)
+        attacked_valid_mask = (attacked_recv_mask > 0.5).squeeze(-1)
         sender_valid_mask = (sender_mask > 0.5).squeeze(-1)
-        utility_values = reliability.squeeze(-1)[valid_mask]
+        utility_values = reliability.squeeze(-1)[candidate_valid_mask]
 
         zero = self._zero_scalar(self_feat)
-        if utility_values.numel() == 0:
-            trust_score_mean = zero
-            trust_score_p10 = zero
-            trust_score_p50 = zero
-            trust_score_p90 = zero
-        else:
-            trust_score_mean = utility_values.mean()
-            q = torch.tensor([0.1, 0.5, 0.9], device=utility_values.device, dtype=utility_values.dtype)
-            qv = torch.quantile(utility_values, q)
-            trust_score_p10 = qv[0]
-            trust_score_p50 = qv[1]
-            trust_score_p90 = qv[2]
+        trust_score_mean = utility_values.mean() if utility_values.numel() > 0 else zero
+        trust_score_p10 = zero
+        trust_score_p50 = zero
+        trust_score_p90 = zero
 
-        comm_valid_neighbors = sender_valid_mask.float().sum(dim=-1).mean()
+        comm_valid_neighbors = candidate_valid_mask.float().sum(dim=-1).mean()
         comm_kept_neighbors = aggregate_mask.squeeze(-1).sum(dim=-1).mean()
-        trust_gate_ratio = comm_kept_neighbors / recv_mask.squeeze(-1).sum(dim=-1).mean().clamp_min(1.0)
+        trust_gate_ratio = comm_kept_neighbors / comm_valid_neighbors.clamp_min(1.0)
 
         malicious_prob = torch.sigmoid(malicious_logits).clamp(0.0, 1.0)
 
@@ -1021,15 +1261,28 @@ class VITAAgent(torch.nn.Module):
         consistency_score_mal = zero
         consistency_score_clean = zero
         consistency_malicious_gap = zero
+        node_attack_rate = node_attack_mask.mean()
+        edge_attack_rate = edge_attack_mask.mean()
+        node_keep_mean = zero
+        edge_keep_mean = zero
+        attacked_node_keep_ratio = zero
+        attacked_edge_keep_ratio = zero
+        receiver_threshold_mean_metric = receiver_threshold_mean
+        receiver_keep_rate_metric = receiver_keep_rate
+        receiver_threshold_loss_metric = receiver_threshold_loss
 
         if utility_values.numel() > 0:
-            allocation_score_mean = aggregate_mask.squeeze(-1)[valid_mask].mean()
-            malicious_score_mean = malicious_prob.squeeze(-1)[valid_mask].mean()
-            utility_score_mean = utility_score.squeeze(-1)[valid_mask].mean()
-            consistency_score_mean = consistency_score.squeeze(-1)[valid_mask].mean()
+            node_keep_mean = node_keep.squeeze(-1)[candidate_valid_mask].mean()
+            edge_keep_mean = edge_keep.squeeze(-1)[candidate_valid_mask].mean()
 
-        if neighbor_malicious is not None:
-            cls_metrics = self._binary_classification_stats(malicious_prob, neighbor_malicious, valid_mask)
+        if bool(candidate_valid_mask.any()):
+            comm_malicious_ratio = combined_edge_targets.squeeze(-1)[candidate_valid_mask].mean()
+
+            cls_metrics = self._binary_classification_stats(
+                malicious_prob,
+                combined_edge_targets,
+                candidate_valid_mask,
+            )
             malicious_acc = cls_metrics["malicious_acc"]
             malicious_precision = cls_metrics["malicious_precision"]
             malicious_recall = cls_metrics["malicious_recall"]
@@ -1037,46 +1290,36 @@ class VITAAgent(torch.nn.Module):
             malicious_pred_pos_rate = cls_metrics["malicious_pred_pos_rate"]
             malicious_target_pos_rate = cls_metrics["malicious_target_pos_rate"]
 
-            mal_mask = (neighbor_malicious > 0.5).squeeze(-1) & valid_mask
-            if bool(valid_mask.any()):
-                comm_malicious_ratio = mal_mask.float().sum() / valid_mask.float().sum().clamp_min(1.0)
-            clean_mask = valid_mask & (~mal_mask)
-            if bool(mal_mask.any()):
-                malicious_score_mal = malicious_prob.squeeze(-1)[mal_mask].mean()
-                allocation_score_mal = aggregate_mask.squeeze(-1)[mal_mask].mean()
-                utility_score_mal = utility_score.squeeze(-1)[mal_mask].mean()
-                consistency_score_mal = consistency_score.squeeze(-1)[mal_mask].mean()
-                trust_mal = reliability.squeeze(-1)[mal_mask].mean()
-            else:
-                trust_mal = zero
-            if bool(clean_mask.any()):
-                malicious_score_clean = malicious_prob.squeeze(-1)[clean_mask].mean()
-                allocation_score_clean = aggregate_mask.squeeze(-1)[clean_mask].mean()
-                utility_score_clean = utility_score.squeeze(-1)[clean_mask].mean()
-                consistency_score_clean = consistency_score.squeeze(-1)[clean_mask].mean()
-                trust_clean = reliability.squeeze(-1)[clean_mask].mean()
-            else:
-                trust_clean = zero
-            if bool(mal_mask.any()) and bool(clean_mask.any()):
-                trust_malicious_gap = trust_clean - trust_mal
-                allocation_malicious_gap = allocation_score_clean - allocation_score_mal
-                utility_malicious_gap = utility_score_clean - utility_score_mal
-                consistency_malicious_gap = consistency_score_clean - consistency_score_mal
+            keep_metrics = self._retention_diagnostics(
+                aggregate_mask,
+                candidate_valid_mask,
+                malicious_targets=combined_edge_targets,
+                utility_targets=utility_targets,
+            )
+            kept_malicious_ratio = keep_metrics["kept_malicious_ratio"]
+            dropped_malicious_ratio = keep_metrics["dropped_malicious_ratio"]
+            malicious_keep_ratio = keep_metrics["malicious_keep_ratio"]
+            clean_keep_ratio = keep_metrics["clean_keep_ratio"]
+            kept_utility_target_mean = keep_metrics["kept_utility_target_mean"]
+            dropped_utility_target_mean = keep_metrics["dropped_utility_target_mean"]
+            useful_keep_ratio = keep_metrics["useful_keep_ratio"]
+            useless_keep_ratio = keep_metrics["useless_keep_ratio"]
 
-        retention_metrics = self._retention_diagnostics(
-            aggregate_mask,
-            valid_mask,
-            malicious_targets=neighbor_malicious,
-            utility_targets=utility_targets,
-        )
-        kept_malicious_ratio = retention_metrics["kept_malicious_ratio"]
-        dropped_malicious_ratio = retention_metrics["dropped_malicious_ratio"]
-        malicious_keep_ratio = retention_metrics["malicious_keep_ratio"]
-        clean_keep_ratio = retention_metrics["clean_keep_ratio"]
-        kept_utility_target_mean = retention_metrics["kept_utility_target_mean"]
-        dropped_utility_target_mean = retention_metrics["dropped_utility_target_mean"]
-        useful_keep_ratio = retention_metrics["useful_keep_ratio"]
-        useless_keep_ratio = retention_metrics["useless_keep_ratio"]
+            malicious_mask = (combined_edge_targets.squeeze(-1) > 0.5) & candidate_valid_mask
+            clean_mask = (~(combined_edge_targets.squeeze(-1) > 0.5)) & candidate_valid_mask
+            if bool(malicious_mask.any()) and bool(clean_mask.any()):
+                malicious_score_mal = malicious_prob.squeeze(-1)[malicious_mask].mean()
+                malicious_score_clean = malicious_prob.squeeze(-1)[clean_mask].mean()
+                malicious_score_mean = malicious_prob.squeeze(-1)[candidate_valid_mask].mean()
+                trust_malicious_gap = malicious_score_mal - malicious_score_clean
+
+        attacked_node_mask = (node_attack_mask.squeeze(-1) > 0.5) & sender_valid_mask
+        if bool(attacked_node_mask.any()):
+            attacked_node_keep_ratio = node_keep.squeeze(-1)[attacked_node_mask].mean()
+
+        attacked_edge_mask = (edge_attack_mask.squeeze(-1) > 0.5) & candidate_valid_mask
+        if bool(attacked_edge_mask.any()):
+            attacked_edge_keep_ratio = aggregate_mask.squeeze(-1)[attacked_edge_mask].mean()
 
         return {
             "comm_feat": comm_feat,
@@ -1123,12 +1366,26 @@ class VITAAgent(torch.nn.Module):
             "consistency_score_mal": consistency_score_mal,
             "consistency_score_clean": consistency_score_clean,
             "consistency_malicious_gap": consistency_malicious_gap,
+            "node_attack_rate": node_attack_rate,
+            "edge_attack_rate": edge_attack_rate,
+            "node_keep_mean": node_keep_mean,
+            "edge_keep_mean": edge_keep_mean,
+            "attacked_node_keep_ratio": attacked_node_keep_ratio,
+            "attacked_edge_keep_ratio": attacked_edge_keep_ratio,
+            "dynamic_k_mean": dynamic_k_mean,
+            "dynamic_budget_mean": dynamic_budget_mean,
+            "topk_budget_loss": topk_budget_loss,
+            "receiver_threshold_mean": receiver_threshold_mean_metric,
+            "receiver_keep_rate": receiver_keep_rate_metric,
+            "receiver_threshold_loss": receiver_threshold_loss_metric,
             "edge_reliability": reliability,
             "edge_allocation": aggregate_mask,
             "edge_utility": utility_score,
             "edge_consistency": consistency_score,
             "edge_malicious_prob": malicious_prob,
-            "edge_valid_mask": recv_mask,
+            "edge_attack_mask": edge_attack_mask,
+            "node_attack_mask": node_attack_mask,
+            "edge_valid_mask": attacked_recv_mask,
         }
 
     def _critic_forward(
@@ -1177,6 +1434,7 @@ class VITAAgent(torch.nn.Module):
             neighbor_malicious=neighbor_malicious,
             avail_actions=avail_actions,
             receiver_context=receiver_context,
+            receiver_self_conf=belief_out["self_conf"],
             deterministic=bool(deterministic) or bool(self.cfg.vib_deterministic),
             training=False,
         )
@@ -1242,6 +1500,7 @@ class VITAAgent(torch.nn.Module):
             neighbor_malicious,
             avail_actions=avail_actions,
             receiver_context=receiver_context,
+            receiver_self_conf=belief_out["self_conf"],
             deterministic=bool(self.cfg.vib_deterministic),
             training=True,
         )

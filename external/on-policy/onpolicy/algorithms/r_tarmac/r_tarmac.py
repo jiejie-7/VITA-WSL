@@ -107,6 +107,8 @@ class R_TARMAC(R_MAPPO):
             "comm_env_neighbors": 0.0,
             "comm_effective_neighbors": 0.0,
             "comm_attention_entropy": 0.0,
+            "node_attack_rate": 0.0,
+            "edge_attack_rate": 0.0,
         }
 
         for _ in range(self.ppo_epoch):
@@ -131,6 +133,8 @@ class R_TARMAC(R_MAPPO):
                 train_info["comm_env_neighbors"] += float(debug.get("comm_env_neighbors", 0.0))
                 train_info["comm_effective_neighbors"] += float(debug.get("comm_effective_neighbors", 0.0))
                 train_info["comm_attention_entropy"] += float(debug.get("comm_attention_entropy", 0.0))
+                train_info["node_attack_rate"] += float(debug.get("node_attack_rate", 0.0))
+                train_info["edge_attack_rate"] += float(debug.get("edge_attack_rate", 0.0))
 
         num_updates = float(max(1, self.ppo_epoch * self.num_mini_batch))
         for key in train_info:

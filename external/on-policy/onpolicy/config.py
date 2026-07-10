@@ -281,6 +281,8 @@ def get_config():
     parser.add_argument("--vita_vib_consistency_noise_std", type=float, default=0.0,
                         help="observation perturbation std used to build two training-only VIB consistency views")
     parser.add_argument("--vita_trust_lambda", type=float, default=0.1)
+    parser.add_argument("--vita_trust_node_weight", type=float, default=1.0,
+                        help="aux weight for sender-level node-risk supervision")
     parser.add_argument("--vita_trust_malicious_weight", type=float, default=1.0,
                         help="aux weight for malicious-trust loss (higher = stronger separation)")
     parser.add_argument("--vita_trust_margin_weight", type=float, default=0.5,
@@ -362,6 +364,44 @@ def get_config():
                         help="Weight for confidence-weighted temporal prior prediction loss.")
     parser.add_argument("--vita_belief_prior_loss_min_conf", type=float, default=0.05,
                         help="Minimum confidence weight for the temporal prior prediction loss.")
+    parser.add_argument("--vita_enable_node_attack", action="store_true", default=False,
+                        help="Enable internal sender-latent node attacks inside VITA.")
+    parser.add_argument("--vita_node_attack_budget", type=float, default=0.0,
+                        help="Fraction of valid senders attacked by the internal node attacker.")
+    parser.add_argument("--vita_node_attack_perturb_scale", type=float, default=0.25,
+                        help="Sender-latent perturbation strength for internal node attacks.")
+    parser.add_argument("--vita_enable_edge_attack", action="store_true", default=False,
+                        help="Enable internal edge attacks over sender->receiver messages inside VITA.")
+    parser.add_argument("--vita_edge_attack_drop_budget", type=float, default=0.0,
+                        help="Fraction of valid edges dropped by the internal edge attacker.")
+    parser.add_argument("--vita_edge_attack_stale_budget", type=float, default=0.0,
+                        help="Fraction of valid edges replaced with stale messages by the internal edge attacker.")
+    parser.add_argument("--vita_edge_attack_perturb_budget", type=float, default=0.0,
+                        help="Fraction of valid edges perturbed by the internal edge attacker.")
+    parser.add_argument("--vita_edge_attack_perturb_scale", type=float, default=0.25,
+                        help="Perturbation strength for internal edge attacks.")
+    parser.add_argument("--vita_enable_dynamic_topk", action="store_true", default=False,
+                        help="Enable receiver-adaptive dynamic top-k communication selection.")
+    parser.add_argument("--vita_dynamic_topk_min_k", type=int, default=1,
+                        help="Minimum number of neighbors retained by dynamic top-k.")
+    parser.add_argument("--vita_dynamic_topk_max_k", type=int, default=3,
+                        help="Maximum number of neighbors retained by dynamic top-k.")
+    parser.add_argument("--vita_dynamic_topk_tau", type=float, default=0.25,
+                        help="Soft top-k temperature used during training.")
+    parser.add_argument("--vita_dynamic_topk_budget_weight", type=float, default=0.1,
+                        help="Auxiliary loss weight for matching router budget and selected soft top-k count.")
+    parser.add_argument("--vita_enable_receiver_threshold", action="store_true", default=False,
+                        help="Enable receiver-adaptive soft threshold gating instead of dynamic top-k.")
+    parser.add_argument("--vita_receiver_threshold_min", type=float, default=0.05,
+                        help="Minimum receiver-adaptive soft threshold.")
+    parser.add_argument("--vita_receiver_threshold_max", type=float, default=0.55,
+                        help="Maximum receiver-adaptive soft threshold.")
+    parser.add_argument("--vita_receiver_threshold_temperature", type=float, default=0.15,
+                        help="Temperature for receiver-adaptive soft threshold gating.")
+    parser.add_argument("--vita_receiver_threshold_target_keep_rate", type=float, default=0.4,
+                        help="Target average keep rate for receiver-adaptive threshold regularization.")
+    parser.add_argument("--vita_receiver_threshold_keep_weight", type=float, default=0.0,
+                        help="Auxiliary weight for receiver-adaptive threshold keep-rate regularization.")
 
     # VITA schedule (in 'updates', i.e., PPO updates/episodes in on-policy terms).
     parser.add_argument("--vita_trust_warmup_updates", type=int, default=0)
