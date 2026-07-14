@@ -232,6 +232,8 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_edge_attack_stale_budget", str(_as_float(model_cfg.get("edge_attack_stale_budget", 0.0), name="model.edge_attack_stale_budget"))]
         args += ["--vita_edge_attack_perturb_budget", str(_as_float(model_cfg.get("edge_attack_perturb_budget", 0.0), name="model.edge_attack_perturb_budget"))]
         args += ["--vita_edge_attack_perturb_scale", str(_as_float(model_cfg.get("edge_attack_perturb_scale", 0.25), name="model.edge_attack_perturb_scale"))]
+        if bool(model_cfg.get("edge_attack_relative_perturb", False)):
+            _flag_store_true(args, "vita_edge_attack_relative_perturb", True)
         if bool(model_cfg.get("enable_dynamic_topk", False)):
             _flag_store_true(args, "vita_enable_dynamic_topk", True)
         args += ["--vita_dynamic_topk_min_k", str(_as_int(model_cfg.get("dynamic_topk_min_k", 1), name="model.dynamic_topk_min_k"))]
@@ -245,6 +247,21 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_receiver_threshold_temperature", str(_as_float(model_cfg.get("receiver_threshold_temperature", 0.15), name="model.receiver_threshold_temperature"))]
         args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
         args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
+        args += ["--vita_receiver_threshold_supervision_weight", str(_as_float(model_cfg.get("receiver_threshold_supervision_weight", 0.0), name="model.receiver_threshold_supervision_weight"))]
+        if bool(model_cfg.get("enable_temporal_sender_reputation", False)):
+            _flag_store_true(args, "vita_enable_temporal_sender_reputation", True)
+        args += ["--vita_reputation_initial_attack_prob", str(_as_float(model_cfg.get("reputation_initial_attack_prob", 0.2), name="model.reputation_initial_attack_prob"))]
+        args += ["--vita_reputation_stay_attacked_prob", str(_as_float(model_cfg.get("reputation_stay_attacked_prob", 0.98), name="model.reputation_stay_attacked_prob"))]
+        args += ["--vita_reputation_attack_onset_prob", str(_as_float(model_cfg.get("reputation_attack_onset_prob", 0.005), name="model.reputation_attack_onset_prob"))]
+        args += ["--vita_reputation_evidence_scale", str(_as_float(model_cfg.get("reputation_evidence_scale", 1.0), name="model.reputation_evidence_scale"))]
+        args += ["--vita_reputation_evidence_clip", str(_as_float(model_cfg.get("reputation_evidence_clip", 2.0), name="model.reputation_evidence_clip"))]
+        args += ["--vita_reputation_brier_weight", str(_as_float(model_cfg.get("reputation_brier_weight", 0.0), name="model.reputation_brier_weight"))]
+        args += ["--vita_trust_preliminary_edge_weight", str(_as_float(model_cfg.get("trust_preliminary_edge_weight", 0.5), name="model.trust_preliminary_edge_weight"))]
+        if bool(model_cfg.get("enable_message_recovery", False)):
+            _flag_store_true(args, "vita_enable_message_recovery", True)
+        args += ["--vita_message_recovery_loss_weight", str(_as_float(model_cfg.get("message_recovery_loss_weight", 0.0), name="model.message_recovery_loss_weight"))]
+        args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
+        args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]
         _append_vita_belief_router_args(args, model_cfg)
 
         trust_warmup = _as_int(train_cfg.get("trust_warmup_updates", 0), name="train.trust_warmup_updates")
@@ -281,6 +298,8 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_edge_attack_stale_budget", str(_as_float(model_cfg.get("edge_attack_stale_budget", 0.0), name="model.edge_attack_stale_budget"))]
         args += ["--vita_edge_attack_perturb_budget", str(_as_float(model_cfg.get("edge_attack_perturb_budget", 0.0), name="model.edge_attack_perturb_budget"))]
         args += ["--vita_edge_attack_perturb_scale", str(_as_float(model_cfg.get("edge_attack_perturb_scale", 0.25), name="model.edge_attack_perturb_scale"))]
+        if bool(model_cfg.get("edge_attack_relative_perturb", False)):
+            _flag_store_true(args, "vita_edge_attack_relative_perturb", True)
         args += ["--tarmac_comm_passes", str(_as_int(model_cfg.get("comm_passes", 2), name="model.comm_passes"))]
         args += ["--tarmac_attn_dim", str(_as_int(model_cfg.get("attn_dim", 16), name="model.attn_dim"))]
         args += ["--tarmac_comm_dropout", str(_as_float(model_cfg.get("comm_dropout", 0.0), name="model.comm_dropout"))]
@@ -479,6 +498,21 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_receiver_threshold_temperature", str(_as_float(model_cfg.get("receiver_threshold_temperature", 0.15), name="model.receiver_threshold_temperature"))]
         args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
         args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
+        args += ["--vita_receiver_threshold_supervision_weight", str(_as_float(model_cfg.get("receiver_threshold_supervision_weight", 0.0), name="model.receiver_threshold_supervision_weight"))]
+        if bool(model_cfg.get("enable_temporal_sender_reputation", False)):
+            _flag_store_true(args, "vita_enable_temporal_sender_reputation", True)
+        args += ["--vita_reputation_initial_attack_prob", str(_as_float(model_cfg.get("reputation_initial_attack_prob", 0.2), name="model.reputation_initial_attack_prob"))]
+        args += ["--vita_reputation_stay_attacked_prob", str(_as_float(model_cfg.get("reputation_stay_attacked_prob", 0.98), name="model.reputation_stay_attacked_prob"))]
+        args += ["--vita_reputation_attack_onset_prob", str(_as_float(model_cfg.get("reputation_attack_onset_prob", 0.005), name="model.reputation_attack_onset_prob"))]
+        args += ["--vita_reputation_evidence_scale", str(_as_float(model_cfg.get("reputation_evidence_scale", 1.0), name="model.reputation_evidence_scale"))]
+        args += ["--vita_reputation_evidence_clip", str(_as_float(model_cfg.get("reputation_evidence_clip", 2.0), name="model.reputation_evidence_clip"))]
+        args += ["--vita_reputation_brier_weight", str(_as_float(model_cfg.get("reputation_brier_weight", 0.0), name="model.reputation_brier_weight"))]
+        args += ["--vita_trust_preliminary_edge_weight", str(_as_float(model_cfg.get("trust_preliminary_edge_weight", 0.5), name="model.trust_preliminary_edge_weight"))]
+        if bool(model_cfg.get("enable_message_recovery", False)):
+            _flag_store_true(args, "vita_enable_message_recovery", True)
+        args += ["--vita_message_recovery_loss_weight", str(_as_float(model_cfg.get("message_recovery_loss_weight", 0.0), name="model.message_recovery_loss_weight"))]
+        args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
+        args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]
         _append_vita_belief_router_args(args, model_cfg)
 
         trust_warmup = _as_int(train_cfg.get("trust_warmup_updates", 0), name="train.trust_warmup_updates")

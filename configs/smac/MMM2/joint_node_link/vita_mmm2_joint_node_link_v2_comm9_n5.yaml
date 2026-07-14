@@ -1,5 +1,5 @@
 algorithm: vita
-experiment_name: vita_mmm2_joint_node_link_v2_comm9_n5
+experiment_name: vita_mmm2_joint_node_link_recovery_v3_comm9_n5
 seed: 1
 cuda: true
 
@@ -33,19 +33,20 @@ env:
 
 model:
   hidden_dim: 128
-  latent_dim: 32
+  latent_dim: 128
   trust_gamma: 2.0
-  kl_beta: 0.01
-  kl_free_bits: 0.005
+  kl_beta: 0.0
+  kl_free_bits: 0.0
   vib_consistency_weight: 0.0
   vib_consistency_noise_std: 0.0
   attn_bias_coef: 0.5
   trust_lambda: 0.2
   trust_node_weight: 1.0
   trust_malicious_weight: 1.0
+  trust_preliminary_edge_weight: 0.5
   trust_margin_weight: 1.0
   trust_margin: 0.1
-  trust_action_loss_weight: 0.2
+  trust_action_loss_weight: 0.0
   trust_reliability_mix: 0.8
   trust_utility_mix: 0.0
   trust_counterfactual_weight: 0.0
@@ -60,8 +61,8 @@ model:
   allocation_floor: 0.0
   comm_dropout: 0.05
   enable_trust: true
-  enable_kl: true
-  bypass_vib: false
+  enable_kl: false
+  bypass_vib: true
   vib_deterministic: false
   attention_only: false
   trust_hard_topk: false
@@ -77,10 +78,11 @@ model:
   node_attack_budget: 0.2
   node_attack_perturb_scale: 0.2
   enable_edge_attack: true
-  edge_attack_drop_budget: 0.2
+  edge_attack_drop_budget: 0.1
   edge_attack_stale_budget: 0.0
-  edge_attack_perturb_budget: 0.0
+  edge_attack_perturb_budget: 0.1
   edge_attack_perturb_scale: 0.2
+  edge_attack_relative_perturb: true
   enable_dynamic_topk: false
   dynamic_topk_min_k: 1
   dynamic_topk_max_k: 3
@@ -90,10 +92,24 @@ model:
   receiver_threshold_min: 0.05
   receiver_threshold_max: 0.55
   receiver_threshold_temperature: 0.15
-  receiver_threshold_target_keep_rate: 0.4
-  receiver_threshold_keep_weight: 0.02
+  # Robust filtering is supervised by attack/recovery quality; do not impose
+  # an unrelated fixed sparsity target on the receiver gate.
+  receiver_threshold_target_keep_rate: 0.65
+  receiver_threshold_keep_weight: 0.0
+  receiver_threshold_supervision_weight: 0.1
+  enable_temporal_sender_reputation: true
+  reputation_initial_attack_prob: 0.2
+  reputation_stay_attacked_prob: 0.98
+  reputation_attack_onset_prob: 0.005
+  reputation_evidence_scale: 1.0
+  reputation_evidence_clip: 2.0
+  reputation_brier_weight: 0.05
+  enable_message_recovery: true
+  message_recovery_loss_weight: 0.5
+  message_recovery_confidence_weight: 0.1
+  message_recovery_confidence_temperature: 0.5
   belief_router:
-    enable: true
+    enable: false
     tau: 3.0
     strength: 1.0
     self_floor: 0.1
@@ -101,7 +117,7 @@ model:
     social_weight: 1.0
     comm_quantile: 0.1
     social_cap: 0.6
-    prior_loss_weight: 0.005
+    prior_loss_weight: 0.0
     prior_loss_min_conf: 0.05
 
 train:

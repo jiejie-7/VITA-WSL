@@ -44,10 +44,11 @@ model:
   node_attack_budget: 0.2
   node_attack_perturb_scale: 0.2
   enable_edge_attack: true
-  edge_attack_drop_budget: 0.2
+  edge_attack_drop_budget: 0.1
   edge_attack_stale_budget: 0.0
-  edge_attack_perturb_budget: 0.0
+  edge_attack_perturb_budget: 0.1
   edge_attack_perturb_scale: 0.2
+  edge_attack_relative_perturb: true
 
 train:
   episode_length: 400

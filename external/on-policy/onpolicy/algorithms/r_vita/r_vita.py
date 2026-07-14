@@ -123,6 +123,7 @@ class R_VITA:
             neighbor_obs_batch,
             neighbor_actions_batch,
             neighbor_masks_batch,
+            neighbor_node_prior_batch,
             neighbor_channel_masks_batch,
             neighbor_channel_noise_batch,
             neighbor_malicious_batch,
@@ -161,6 +162,7 @@ class R_VITA:
             neighbor_obs_batch,
             neighbor_actions_batch,
             neighbor_masks_batch,
+            neighbor_node_prior_batch,
             neighbor_channel_masks_batch,
             neighbor_channel_noise_batch,
             neighbor_malicious_batch,
@@ -253,6 +255,7 @@ class R_VITA:
             "belief_error": 0.0,
             "belief_self_conf": 0.0,
             "belief_comm_conf": 0.0,
+            "reliable_evidence_mass": 0.0,
             "route_w_self": 0.0,
             "route_w_social": 0.0,
             "route_w_prior": 0.0,
@@ -272,6 +275,18 @@ class R_VITA:
             "malicious_f1": 0.0,
             "malicious_pred_pos_rate": 0.0,
             "malicious_target_pos_rate": 0.0,
+            "node_attack_acc": 0.0,
+            "node_attack_precision": 0.0,
+            "node_attack_recall": 0.0,
+            "node_attack_f1": 0.0,
+            "node_reputation_prior_mean": 0.0,
+            "node_reputation_posterior_mean": 0.0,
+            "node_reputation_attacked_mean": 0.0,
+            "node_reputation_clean_mean": 0.0,
+            "node_reputation_gap": 0.0,
+            "node_evidence_abs_mean": 0.0,
+            "node_evidence_weight_mean": 0.0,
+            "preliminary_edge_attack_mean": 0.0,
             "kept_malicious_ratio": 0.0,
             "dropped_malicious_ratio": 0.0,
             "malicious_keep_ratio": 0.0,
@@ -296,6 +311,12 @@ class R_VITA:
             "receiver_threshold_mean": 0.0,
             "receiver_keep_rate": 0.0,
             "receiver_threshold_loss": 0.0,
+            "receiver_gate_supervision_loss": 0.0,
+            "message_recovery_loss": 0.0,
+            "message_recovery_raw": 0.0,
+            "recovery_confidence_mean": 0.0,
+            "recovery_active_ratio": 0.0,
+            "recovered_drop_ratio": 0.0,
             "comm_strength": 0.0,
             "trust_strength": 0.0,
             "comm_enabled": 0.0,
@@ -342,6 +363,7 @@ class R_VITA:
                 train_info["belief_error"] += float(debug.get("belief_error", 0.0))
                 train_info["belief_self_conf"] += float(debug.get("belief_self_conf", 0.0))
                 train_info["belief_comm_conf"] += float(debug.get("belief_comm_conf", 0.0))
+                train_info["reliable_evidence_mass"] += float(debug.get("reliable_evidence_mass", 0.0))
                 train_info["route_w_self"] += float(debug.get("route_w_self", 0.0))
                 train_info["route_w_social"] += float(debug.get("route_w_social", 0.0))
                 train_info["route_w_prior"] += float(debug.get("route_w_prior", 0.0))
@@ -360,6 +382,18 @@ class R_VITA:
                 train_info["malicious_f1"] += float(debug.get("malicious_f1", 0.0))
                 train_info["malicious_pred_pos_rate"] += float(debug.get("malicious_pred_pos_rate", 0.0))
                 train_info["malicious_target_pos_rate"] += float(debug.get("malicious_target_pos_rate", 0.0))
+                train_info["node_attack_acc"] += float(debug.get("node_attack_acc", 0.0))
+                train_info["node_attack_precision"] += float(debug.get("node_attack_precision", 0.0))
+                train_info["node_attack_recall"] += float(debug.get("node_attack_recall", 0.0))
+                train_info["node_attack_f1"] += float(debug.get("node_attack_f1", 0.0))
+                train_info["node_reputation_prior_mean"] += float(debug.get("node_reputation_prior_mean", 0.0))
+                train_info["node_reputation_posterior_mean"] += float(debug.get("node_reputation_posterior_mean", 0.0))
+                train_info["node_reputation_attacked_mean"] += float(debug.get("node_reputation_attacked_mean", 0.0))
+                train_info["node_reputation_clean_mean"] += float(debug.get("node_reputation_clean_mean", 0.0))
+                train_info["node_reputation_gap"] += float(debug.get("node_reputation_gap", 0.0))
+                train_info["node_evidence_abs_mean"] += float(debug.get("node_evidence_abs_mean", 0.0))
+                train_info["node_evidence_weight_mean"] += float(debug.get("node_evidence_weight_mean", 0.0))
+                train_info["preliminary_edge_attack_mean"] += float(debug.get("preliminary_edge_attack_mean", 0.0))
                 train_info["kept_malicious_ratio"] += float(debug.get("kept_malicious_ratio", 0.0))
                 train_info["dropped_malicious_ratio"] += float(debug.get("dropped_malicious_ratio", 0.0))
                 train_info["malicious_keep_ratio"] += float(debug.get("malicious_keep_ratio", 0.0))
@@ -384,6 +418,12 @@ class R_VITA:
                 train_info["receiver_threshold_mean"] += float(debug.get("receiver_threshold_mean", 0.0))
                 train_info["receiver_keep_rate"] += float(debug.get("receiver_keep_rate", 0.0))
                 train_info["receiver_threshold_loss"] += float(debug.get("receiver_threshold_loss", 0.0))
+                train_info["receiver_gate_supervision_loss"] += float(debug.get("receiver_gate_supervision_loss", 0.0))
+                train_info["message_recovery_loss"] += float(debug.get("message_recovery_loss", 0.0))
+                train_info["message_recovery_raw"] += float(debug.get("message_recovery_raw", 0.0))
+                train_info["recovery_confidence_mean"] += float(debug.get("recovery_confidence_mean", 0.0))
+                train_info["recovery_active_ratio"] += float(debug.get("recovery_active_ratio", 0.0))
+                train_info["recovered_drop_ratio"] += float(debug.get("recovered_drop_ratio", 0.0))
                 train_info["comm_strength"] += float(debug.get("comm_strength", 0.0))
                 train_info["trust_strength"] += float(debug.get("trust_strength", 0.0))
                 train_info["comm_enabled"] += float(debug.get("comm_enabled", 0.0))

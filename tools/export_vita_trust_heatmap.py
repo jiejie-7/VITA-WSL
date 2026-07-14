@@ -187,6 +187,10 @@ def main() -> None:
     eval_alive = np.ones((1, num_agents), dtype=np.float32)
     eval_prev_actions = None
     eval_comm_malicious_senders = runner._vita_sample_comm_malicious_senders(1, num_agents)
+    eval_node_attack_senders = runner._vita_sample_node_attack_senders(
+        1, alive=eval_alive, eval_mode=True
+    )
+    runner._vita_eval_sender_reputation = runner._vita_new_sender_reputation(1)
 
     trust_sum = np.zeros((num_agents, num_agents), dtype=np.float64)
     alloc_sum = np.zeros((num_agents, num_agents), dtype=np.float64)
@@ -197,7 +201,35 @@ def main() -> None:
         neighbor_obs, neighbor_masks, neighbor_idx, neighbor_malicious = runner._vita_compute_neighbors(
             obs, positions=eval_positions, alive=eval_alive, comm_malicious_senders=eval_comm_malicious_senders
         )
-        neighbor_channel_masks, neighbor_channel_noise = runner._vita_sample_channel_effects(neighbor_masks, neighbor_malicious)
+        runner._vita_predict_sender_reputation(eval_mode=True)
+        neighbor_node_prior = runner._vita_gather_sender_reputation(neighbor_idx, eval_mode=True)
+        (
+            neighbor_channel_masks,
+            neighbor_channel_noise,
+            neighbor_malicious,
+            drop_edges,
+            stale_edges,
+        ) = runner._vita_sample_channel_effects(
+            neighbor_masks,
+            neighbor_idx,
+            neighbor_malicious,
+            eval_mode=True,
+        )
+        node_attack_labels = runner._vita_gather_node_attack_labels(
+            neighbor_idx,
+            neighbor_masks,
+            eval_node_attack_senders,
+        )
+        joint_drop, joint_stale, _joint_perturb, joint_noise = runner._vita_sample_joint_link_effects(
+            neighbor_masks,
+            eval_mode=True,
+        )
+        drop_edges = np.maximum(drop_edges, joint_drop)
+        stale_edges = np.maximum(stale_edges, joint_stale) * (1.0 - drop_edges)
+        neighbor_channel_masks = neighbor_channel_masks * (1.0 - joint_drop)
+        neighbor_channel_noise = (neighbor_channel_noise + joint_noise) * neighbor_channel_masks
+        if runner._vita_node_attack_enable:
+            neighbor_malicious = node_attack_labels
         act_dim = int(envs.action_space[0].n)
         if eval_prev_actions is not None:
             neighbor_prev_actions = runner._vita_gather_neighbor_actions(eval_prev_actions, neighbor_idx)
@@ -209,10 +241,17 @@ def main() -> None:
         runner.trainer.policy.set_step_context(
             neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
             neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
-            neighbor_prev_actions.reshape(-1, neighbor_prev_actions.shape[2], neighbor_prev_actions.shape[3]),
-            neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
-            neighbor_channel_masks.reshape(-1, neighbor_channel_masks.shape[2], 1),
-            neighbor_channel_noise.reshape(-1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]),
+            neighbor_actions=neighbor_prev_actions.reshape(
+                -1, neighbor_prev_actions.shape[2], neighbor_prev_actions.shape[3]
+            ),
+            neighbor_malicious=neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
+            neighbor_node_prior=neighbor_node_prior.reshape(-1, neighbor_node_prior.shape[2], 1),
+            neighbor_channel_masks=neighbor_channel_masks.reshape(
+                -1, neighbor_channel_masks.shape[2], 1
+            ),
+            neighbor_channel_noise=neighbor_channel_noise.reshape(
+                -1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]
+            ),
         )
         eval_actions, eval_rnn_states = runner.trainer.policy.act(
             np.concatenate(obs),
@@ -221,6 +260,14 @@ def main() -> None:
             np.concatenate(available_actions),
             deterministic=True,
         )
+        posterior = getattr(runner.trainer.policy, "last_node_attack_posterior", None)
+        if posterior is not None:
+            runner._vita_update_sender_reputation(
+                neighbor_idx,
+                neighbor_channel_masks,
+                np.asarray(posterior, dtype=np.float32).reshape(neighbor_node_prior.shape),
+                eval_mode=True,
+            )
         debug = getattr(runner.trainer.policy, "last_act_debug", {}) or {}
         missing = [key for key in ("edge_reliability", "edge_allocation", "edge_valid_mask") if key not in debug]
         if missing:
@@ -254,6 +301,10 @@ def main() -> None:
             episode_count += 1
             sampled = runner._vita_sample_comm_malicious_senders(1, num_agents)
             eval_comm_malicious_senders = sampled if sampled is not None else np.zeros((1, num_agents), dtype=bool)
+            eval_node_attack_senders = runner._vita_sample_node_attack_senders(
+                1, alive=eval_alive, eval_mode=True
+            )
+            runner._vita_reset_sender_reputation_rows(dones_env, eval_mode=True)
             eval_prev_actions = None
 
     env = envs.envs[0] if hasattr(envs, "envs") else None

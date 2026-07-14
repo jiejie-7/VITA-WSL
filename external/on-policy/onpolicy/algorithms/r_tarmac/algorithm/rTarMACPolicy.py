@@ -36,6 +36,7 @@ class R_TarMACPolicy:
         self._neighbor_obs = None
         self._neighbor_rnn_states = None
         self._neighbor_masks = None
+        self._neighbor_malicious = None
         self._neighbor_channel_masks = None
         self._neighbor_channel_noise = None
 
@@ -56,6 +57,7 @@ class R_TarMACPolicy:
         self._neighbor_obs = neighbor_obs
         self._neighbor_rnn_states = neighbor_rnn_states
         self._neighbor_masks = neighbor_masks
+        self._neighbor_malicious = neighbor_malicious
         self._neighbor_channel_masks = neighbor_channel_masks
         self._neighbor_channel_noise = neighbor_channel_noise
 
@@ -81,6 +83,7 @@ class R_TarMACPolicy:
             neighbor_obs=self._neighbor_obs,
             neighbor_rnn_states=self._neighbor_rnn_states,
             neighbor_masks=self._neighbor_masks,
+            neighbor_malicious=self._neighbor_malicious,
             neighbor_channel_masks=self._neighbor_channel_masks,
             neighbor_channel_noise=self._neighbor_channel_noise,
         )
@@ -100,6 +103,7 @@ class R_TarMACPolicy:
         neighbor_obs,
         neighbor_rnn_states,
         neighbor_masks,
+        neighbor_malicious,
         neighbor_channel_masks,
         neighbor_channel_noise,
         action,
@@ -117,6 +121,7 @@ class R_TarMACPolicy:
             neighbor_obs=neighbor_obs,
             neighbor_rnn_states=neighbor_rnn_states,
             neighbor_masks=neighbor_masks,
+            neighbor_malicious=neighbor_malicious,
             neighbor_channel_masks=neighbor_channel_masks,
             neighbor_channel_noise=neighbor_channel_noise,
         )
@@ -142,6 +147,9 @@ class R_TarMACPolicy:
             raise RuntimeError("TarMAC step context (neighbor_obs/masks) was not set before evaluate_actions().")
         neighbor_obs = check(self._neighbor_obs).to(device=self.device, dtype=torch.float32)
         neighbor_masks = check(self._neighbor_masks).to(device=self.device, dtype=torch.float32)
+        neighbor_malicious = None
+        if self._neighbor_malicious is not None:
+            neighbor_malicious = check(self._neighbor_malicious).to(device=self.device, dtype=torch.float32)
         neighbor_channel_masks = None
         if self._neighbor_channel_masks is not None:
             neighbor_channel_masks = check(self._neighbor_channel_masks).to(device=self.device, dtype=torch.float32)
@@ -159,6 +167,7 @@ class R_TarMACPolicy:
             neighbor_obs,
             neighbor_rnn_states,
             neighbor_masks,
+            neighbor_malicious,
             neighbor_channel_masks,
             neighbor_channel_noise,
             action,
@@ -181,6 +190,7 @@ class R_TarMACPolicy:
             neighbor_obs=self._neighbor_obs,
             neighbor_rnn_states=self._neighbor_rnn_states,
             neighbor_masks=self._neighbor_masks,
+            neighbor_malicious=self._neighbor_malicious,
             neighbor_channel_masks=self._neighbor_channel_masks,
             neighbor_channel_noise=self._neighbor_channel_noise,
         )

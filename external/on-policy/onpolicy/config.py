@@ -380,6 +380,8 @@ def get_config():
                         help="Fraction of valid edges perturbed by the internal edge attacker.")
     parser.add_argument("--vita_edge_attack_perturb_scale", type=float, default=0.25,
                         help="Perturbation strength for internal edge attacks.")
+    parser.add_argument("--vita_edge_attack_relative_perturb", action="store_true", default=False,
+                        help="Scale edge perturbations relative to each message L2 norm.")
     parser.add_argument("--vita_enable_dynamic_topk", action="store_true", default=False,
                         help="Enable receiver-adaptive dynamic top-k communication selection.")
     parser.add_argument("--vita_dynamic_topk_min_k", type=int, default=1,
@@ -402,6 +404,32 @@ def get_config():
                         help="Target average keep rate for receiver-adaptive threshold regularization.")
     parser.add_argument("--vita_receiver_threshold_keep_weight", type=float, default=0.0,
                         help="Auxiliary weight for receiver-adaptive threshold keep-rate regularization.")
+    parser.add_argument("--vita_receiver_threshold_supervision_weight", type=float, default=0.0,
+                        help="Supervise the receiver gate with attack-aware message usability targets.")
+    parser.add_argument("--vita_enable_temporal_sender_reputation", action="store_true", default=False,
+                        help="Track receiver-local sender attack probability across time.")
+    parser.add_argument("--vita_reputation_initial_attack_prob", type=float, default=0.2,
+                        help="Initial sender attack probability at episode reset.")
+    parser.add_argument("--vita_reputation_stay_attacked_prob", type=float, default=0.98,
+                        help="Markov probability that an attacked sender remains attacked.")
+    parser.add_argument("--vita_reputation_attack_onset_prob", type=float, default=0.005,
+                        help="Markov probability that a clean sender becomes attacked.")
+    parser.add_argument("--vita_reputation_evidence_scale", type=float, default=1.0,
+                        help="Scale applied to current sender evidence before posterior update.")
+    parser.add_argument("--vita_reputation_evidence_clip", type=float, default=2.0,
+                        help="Smooth absolute bound for one-step sender evidence logits.")
+    parser.add_argument("--vita_reputation_brier_weight", type=float, default=0.0,
+                        help="Calibration weight for temporal sender attack posterior.")
+    parser.add_argument("--vita_trust_preliminary_edge_weight", type=float, default=0.5,
+                        help="Auxiliary supervision weight for pre-reputation edge attack evidence.")
+    parser.add_argument("--vita_enable_message_recovery", action="store_true", default=False,
+                        help="Repair transient link corruption while quarantining risky senders.")
+    parser.add_argument("--vita_message_recovery_loss_weight", type=float, default=0.0,
+                        help="Reconstruction loss weight for trust-conditioned message recovery.")
+    parser.add_argument("--vita_message_recovery_confidence_weight", type=float, default=0.0,
+                        help="Calibration loss weight for message recovery confidence.")
+    parser.add_argument("--vita_message_recovery_confidence_temperature", type=float, default=0.5,
+                        help="Temperature mapping reconstruction error to confidence target.")
 
     # VITA schedule (in 'updates', i.e., PPO updates/episodes in on-policy terms).
     parser.add_argument("--vita_trust_warmup_updates", type=int, default=0)

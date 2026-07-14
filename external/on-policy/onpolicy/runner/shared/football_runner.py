@@ -349,10 +349,16 @@ class FootballRunner(Runner):
             self.trainer.policy.set_step_context(
                 neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
                 neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
-                neighbor_action_labels.reshape(-1, neighbor_action_labels.shape[2], neighbor_action_labels.shape[3]),
-                neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
-                neighbor_channel_masks.reshape(-1, neighbor_channel_masks.shape[2], 1),
-                neighbor_channel_noise.reshape(-1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]),
+                neighbor_actions=neighbor_action_labels.reshape(
+                    -1, neighbor_action_labels.shape[2], neighbor_action_labels.shape[3]
+                ),
+                neighbor_malicious=neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
+                neighbor_channel_masks=neighbor_channel_masks.reshape(
+                    -1, neighbor_channel_masks.shape[2], 1
+                ),
+                neighbor_channel_noise=neighbor_channel_noise.reshape(
+                    -1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]
+                ),
             )
 
         values, actions, action_log_probs, rnn_states, rnn_states_critic = self.trainer.policy.get_actions(
@@ -485,10 +491,16 @@ class FootballRunner(Runner):
                 self.trainer.policy.set_step_context(
                     neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
                     neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
-                    neighbor_prev_actions.reshape(-1, neighbor_prev_actions.shape[2], neighbor_prev_actions.shape[3]),
-                    neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
-                    neighbor_channel_masks.reshape(-1, neighbor_channel_masks.shape[2], 1),
-                    neighbor_channel_noise.reshape(-1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]),
+                    neighbor_actions=neighbor_prev_actions.reshape(
+                        -1, neighbor_prev_actions.shape[2], neighbor_prev_actions.shape[3]
+                    ),
+                    neighbor_malicious=neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
+                    neighbor_channel_masks=neighbor_channel_masks.reshape(
+                        -1, neighbor_channel_masks.shape[2], 1
+                    ),
+                    neighbor_channel_noise=neighbor_channel_noise.reshape(
+                        -1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]
+                    ),
                 )
 
             eval_actions, eval_rnn_states = self.trainer.policy.act(

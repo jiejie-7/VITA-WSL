@@ -7,7 +7,7 @@ import torch.nn as nn
 
 
 class EdgeAttackModel(nn.Module):
-    """Budgeted edge attacker over sender->receiver communication."""
+    """Apply externally sampled drop/stale/content attacks to communication edges."""
 
     def __init__(
         self,
@@ -17,8 +17,7 @@ class EdgeAttackModel(nn.Module):
         stale_budget: float = 0.0,
         perturb_budget: float = 0.0,
         perturb_scale: float = 0.25,
-        node_boost: float = 0.5,
-        jitter_std: float = 0.05,
+        relative_perturb: bool = False,
     ) -> None:
         super().__init__()
         self.enable = bool(enable)
@@ -26,30 +25,20 @@ class EdgeAttackModel(nn.Module):
         self.stale_budget = float(max(0.0, min(1.0, stale_budget)))
         self.perturb_budget = float(max(0.0, min(1.0, perturb_budget)))
         self.perturb_scale = float(max(0.0, perturb_scale))
-        self.node_boost = float(max(0.0, node_boost))
-        self.jitter_std = float(max(0.0, jitter_std))
+        self.relative_perturb = bool(relative_perturb)
 
     @staticmethod
-    def _build_topk_mask(scores: torch.Tensor, valid_mask: torch.Tensor, budget: float) -> torch.Tensor:
-        B, K = scores.shape
-        out = torch.zeros_like(scores)
-        if K == 0 or budget <= 0.0:
-            return out
-        valid = valid_mask > 0.5
-        valid_count = valid.sum(dim=1)
-        k_values = torch.ceil(valid_count.float() * float(budget)).long()
-        k_values = torch.minimum(k_values, valid_count)
-        if B == 0:
-            return out
-        k_max = int(k_values.max().item())
-        if k_max <= 0:
-            return out
+    def _bounded_delta(messages: torch.Tensor, scale: float) -> torch.Tensor:
+        raw = torch.roll(messages, shifts=1, dims=-1) - messages
+        direction = raw / raw.norm(p=2, dim=-1, keepdim=True).clamp_min(1e-6)
+        msg_norm = messages.detach().norm(p=2, dim=-1, keepdim=True).clamp_min(1e-3)
+        return float(scale) * msg_norm * direction
 
-        masked_scores = scores.masked_fill(~valid, float("-inf"))
-        top_idx = torch.topk(masked_scores, k=k_max, dim=1).indices
-        keep_rank = torch.arange(k_max, device=scores.device).view(1, k_max) < k_values.unsqueeze(1)
-        out.scatter_(1, top_idx, keep_rank.to(out.dtype))
-        return out * valid.to(out.dtype)
+    @staticmethod
+    def _clean_mask(mask: torch.Tensor | None, ref: torch.Tensor) -> torch.Tensor:
+        if mask is None:
+            return torch.zeros_like(ref)
+        return torch.nan_to_num(mask.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
 
     def forward(
         self,
@@ -59,9 +48,13 @@ class EdgeAttackModel(nn.Module):
         recv_mask: torch.Tensor,
         *,
         node_attack_mask: torch.Tensor | None = None,
-        training: bool,
+        drop_mask: torch.Tensor | None = None,
+        stale_mask: torch.Tensor | None = None,
+        perturb_mask: torch.Tensor | None = None,
+        perturb_delta: torch.Tensor | None = None,
+        training: bool = False,
     ) -> Dict[str, torch.Tensor]:
-        valid_mask = recv_mask.squeeze(-1) > 0.5
+        del receiver_context, node_attack_mask, training
         zero_edge = torch.zeros(
             sender_messages.size(0),
             sender_messages.size(1),
@@ -69,7 +62,7 @@ class EdgeAttackModel(nn.Module):
             device=sender_messages.device,
             dtype=sender_messages.dtype,
         )
-        if (not self.enable) or sender_messages.size(1) == 0:
+        if sender_messages.size(1) == 0:
             return {
                 "attack_score": zero_edge,
                 "drop_mask": zero_edge,
@@ -81,25 +74,29 @@ class EdgeAttackModel(nn.Module):
                 "attacked_mask": recv_mask,
             }
 
-        base_score = sender_messages.pow(2).mean(dim=-1)
-        if node_attack_mask is not None:
-            base_score = base_score + self.node_boost * node_attack_mask.squeeze(-1)
-        ctx_scale = receiver_context.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-        ctx_scale = ctx_scale / ctx_scale.mean().clamp_min(1e-6)
-        base_score = base_score * ctx_scale
-        if training and self.jitter_std > 0.0:
-            base_score = base_score + torch.randn_like(base_score) * self.jitter_std
-        base_score = base_score.masked_fill(~valid_mask, -1e9)
+        valid = torch.nan_to_num(recv_mask.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
+        drop_mask = self._clean_mask(drop_mask, zero_edge) * valid
+        stale_mask = self._clean_mask(stale_mask, zero_edge) * valid * (1.0 - drop_mask)
+        perturb_mask = self._clean_mask(perturb_mask, zero_edge) * valid * (1.0 - drop_mask) * (1.0 - stale_mask)
 
-        remaining = valid_mask.clone()
-        drop_mask = self._build_topk_mask(base_score, remaining, self.drop_budget).unsqueeze(-1)
-        remaining = remaining & (drop_mask.squeeze(-1) < 0.5)
-        stale_mask = self._build_topk_mask(base_score, remaining, self.stale_budget).unsqueeze(-1)
-        remaining = remaining & (stale_mask.squeeze(-1) < 0.5)
-        perturb_mask = self._build_topk_mask(base_score, remaining, self.perturb_budget).unsqueeze(-1)
-
-        msg_scale = sender_messages.detach().std(dim=-1, keepdim=True, unbiased=False).clamp_min(1e-3)
-        delta_msg = self.perturb_scale * msg_scale * torch.tanh(sender_messages) * perturb_mask
+        if perturb_delta is None:
+            delta_msg = self._bounded_delta(sender_messages, self.perturb_scale)
+        else:
+            if perturb_delta.shape != sender_messages.shape:
+                raise ValueError(
+                    f"perturb_delta shape {tuple(perturb_delta.shape)} does not match messages "
+                    f"{tuple(sender_messages.shape)}"
+                )
+            delta_msg = torch.nan_to_num(perturb_delta, nan=0.0, posinf=0.0, neginf=0.0)
+            if self.relative_perturb:
+                direction = delta_msg / delta_msg.norm(
+                    p=2, dim=-1, keepdim=True
+                ).clamp_min(1e-6)
+                message_norm = sender_messages.detach().norm(
+                    p=2, dim=-1, keepdim=True
+                ).clamp_min(1e-3)
+                delta_msg = self.perturb_scale * message_norm * direction
+        delta_msg = delta_msg * perturb_mask
 
         attacked_messages = sender_messages + delta_msg
         attacked_messages = attacked_messages * (1.0 - stale_mask) + stale_messages * stale_mask
@@ -107,7 +104,7 @@ class EdgeAttackModel(nn.Module):
         attacked_mask = recv_mask * (1.0 - drop_mask)
         any_attack = torch.maximum(drop_mask, torch.maximum(stale_mask, perturb_mask))
         return {
-            "attack_score": base_score.masked_fill(~valid_mask, 0.0).unsqueeze(-1),
+            "attack_score": any_attack,
             "drop_mask": drop_mask,
             "stale_mask": stale_mask,
             "perturb_mask": perturb_mask,

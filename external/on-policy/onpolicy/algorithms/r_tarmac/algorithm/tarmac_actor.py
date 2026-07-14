@@ -69,6 +69,7 @@ class TarMACActor(nn.Module):
             stale_budget=self._joint_edge_stale_budget,
             perturb_budget=float(max(0.0, getattr(args, "vita_edge_attack_perturb_budget", 0.0))),
             perturb_scale=float(max(0.0, getattr(args, "vita_edge_attack_perturb_scale", 0.25))),
+            relative_perturb=bool(getattr(args, "vita_edge_attack_relative_perturb", False)),
         )
 
         if self._joint_edge_stale_budget > 0.0:
@@ -132,13 +133,24 @@ class TarMACActor(nn.Module):
         comm,
         neighbor_masks,
         receiver_context,
+        neighbor_malicious=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         *,
         training: bool,
     ):
         sender_masks = torch.nan_to_num(neighbor_masks.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
-        node_attack_out = self.node_attacker(comm, sender_masks, training=training)
+        node_attack_mask = None
+        if neighbor_malicious is not None:
+            node_attack_mask = torch.nan_to_num(
+                neighbor_malicious.float(), nan=0.0, posinf=1.0, neginf=0.0
+            ).clamp(0.0, 1.0)
+        node_attack_out = self.node_attacker(
+            comm,
+            sender_masks,
+            attack_mask=node_attack_mask,
+            training=training,
+        )
         sender_comm = node_attack_out["attacked_feat"]
         node_attack_mask = node_attack_out["attack_mask"] * sender_masks
 
@@ -148,21 +160,28 @@ class TarMACActor(nn.Module):
                 neighbor_channel_masks.float(), nan=0.0, posinf=1.0, neginf=0.0
             ).clamp(0.0, 1.0)
 
+        drop_mask = (sender_masks - recv_masks).clamp(0.0, 1.0)
+        perturb_mask = None
+        channel_noise = None
+        if neighbor_channel_noise is not None:
+            channel_noise = self._match_channel_noise_dim(neighbor_channel_noise)
+            perturb_mask = (
+                channel_noise.abs().amax(dim=-1, keepdim=True) > 0.0
+            ).to(sender_masks.dtype) * recv_masks
+
         edge_attack_out = self.edge_attacker(
             sender_comm,
             sender_comm.detach(),
             receiver_context,
-            recv_masks,
-            node_attack_mask=node_attack_mask,
+            sender_masks,
+            drop_mask=drop_mask,
+            perturb_mask=perturb_mask,
+            perturb_delta=channel_noise,
             training=training,
         )
         attacked_comm = edge_attack_out["attacked_messages"]
         attacked_masks = edge_attack_out["attacked_mask"]
-        edge_attack_mask = edge_attack_out["attack_mask"] * recv_masks
-
-        if neighbor_channel_noise is not None:
-            channel_noise = self._match_channel_noise_dim(neighbor_channel_noise)
-            attacked_comm = attacked_comm + channel_noise * attacked_masks
+        edge_attack_mask = edge_attack_out["attack_mask"] * sender_masks
 
         attacked_comm = attacked_comm * attacked_masks
         debug = {
@@ -181,6 +200,7 @@ class TarMACActor(nn.Module):
         neighbor_obs,
         neighbor_masks,
         neighbor_rnn_states=None,
+        neighbor_malicious=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         training: bool = False,
@@ -194,6 +214,7 @@ class TarMACActor(nn.Module):
             base_neighbor_comm,
             env_masks,
             hidden_state,
+            neighbor_malicious,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=training,
@@ -246,6 +267,7 @@ class TarMACActor(nn.Module):
         neighbor_obs,
         neighbor_masks,
         neighbor_rnn_states=None,
+        neighbor_malicious=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         training: bool = False,
@@ -271,6 +293,7 @@ class TarMACActor(nn.Module):
             neighbor_obs,
             neighbor_masks,
             neighbor_rnn_states,
+            neighbor_malicious,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=training,
@@ -292,6 +315,7 @@ class TarMACActor(nn.Module):
         neighbor_obs,
         neighbor_masks,
         neighbor_rnn_states=None,
+        neighbor_malicious=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         training: bool = False,
@@ -305,6 +329,10 @@ class TarMACActor(nn.Module):
         masks = masks.view(t_steps, n_batch, -1)
         neighbor_obs = neighbor_obs.view(t_steps, n_batch, neighbor_obs.size(1), -1)
         neighbor_masks = neighbor_masks.view(t_steps, n_batch, neighbor_masks.size(1), -1)
+        if neighbor_malicious is not None:
+            neighbor_malicious = neighbor_malicious.view(
+                t_steps, n_batch, neighbor_malicious.size(1), -1
+            )
         if neighbor_channel_masks is not None:
             neighbor_channel_masks = neighbor_channel_masks.view(
                 t_steps, n_batch, neighbor_channel_masks.size(1), -1
@@ -347,6 +375,7 @@ class TarMACActor(nn.Module):
                 neighbor_obs[t],
                 neighbor_masks[t],
                 None if neighbor_rnn_states is None else neighbor_rnn_states[t],
+                None if neighbor_malicious is None else neighbor_malicious[t],
                 None if neighbor_channel_masks is None else neighbor_channel_masks[t],
                 None if neighbor_channel_noise is None else neighbor_channel_noise[t],
                 training=training,
@@ -371,6 +400,7 @@ class TarMACActor(nn.Module):
         neighbor_obs,
         neighbor_masks,
         neighbor_rnn_states=None,
+        neighbor_malicious=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         training: bool = False,
@@ -382,6 +412,8 @@ class TarMACActor(nn.Module):
         if neighbor_rnn_states is not None:
             neighbor_rnn_states = check(neighbor_rnn_states).to(**self.tpdv)
         neighbor_masks = check(neighbor_masks).to(**self.tpdv)
+        if neighbor_malicious is not None:
+            neighbor_malicious = check(neighbor_malicious).to(**self.tpdv)
         if neighbor_channel_masks is not None:
             neighbor_channel_masks = check(neighbor_channel_masks).to(**self.tpdv)
         if neighbor_channel_noise is not None:
@@ -395,6 +427,7 @@ class TarMACActor(nn.Module):
                 neighbor_obs,
                 neighbor_masks,
                 neighbor_rnn_states,
+                neighbor_malicious,
                 neighbor_channel_masks,
                 neighbor_channel_noise,
                 training=training,
@@ -406,6 +439,7 @@ class TarMACActor(nn.Module):
             neighbor_obs,
             neighbor_masks,
             neighbor_rnn_states,
+            neighbor_malicious,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=training,
@@ -428,6 +462,7 @@ class TarMACActor(nn.Module):
         neighbor_obs=None,
         neighbor_rnn_states=None,
         neighbor_masks=None,
+        neighbor_malicious=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
     ):
@@ -438,6 +473,7 @@ class TarMACActor(nn.Module):
             neighbor_obs,
             neighbor_masks,
             neighbor_rnn_states,
+            neighbor_malicious,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=False,
@@ -458,6 +494,7 @@ class TarMACActor(nn.Module):
         neighbor_obs=None,
         neighbor_rnn_states=None,
         neighbor_masks=None,
+        neighbor_malicious=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
     ):
@@ -468,6 +505,7 @@ class TarMACActor(nn.Module):
             neighbor_obs,
             neighbor_masks,
             neighbor_rnn_states,
+            neighbor_malicious,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=True,

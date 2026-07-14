@@ -66,10 +66,28 @@ class SMACRunner(Runner):
         self._vita_train_context_history = []
         self._vita_eval_context_history = []
         self._vita_best_eval_debug_score = -1.0
+        self._vita_joint_train_rng = None
+        self._vita_joint_eval_rng = None
+        self._vita_node_attack_senders = None
+        self._vita_node_attack_enable = False
+        self._vita_node_attack_budget = 0.0
+        self._vita_edge_attack_enable = False
+        self._vita_edge_attack_drop_budget = 0.0
+        self._vita_edge_attack_stale_budget = 0.0
+        self._vita_edge_attack_perturb_budget = 0.0
+        self._vita_edge_attack_perturb_scale = 0.0
+        self._vita_temporal_reputation_enable = False
+        self._vita_reputation_initial = 0.2
+        self._vita_reputation_stay_attacked = 0.98
+        self._vita_reputation_attack_onset = 0.005
+        self._vita_train_sender_reputation = None
+        self._vita_eval_sender_reputation = None
 
         if self._uses_neighbor_comm():
             seed = int(getattr(self.all_args, "seed", 0))
             self._vita_comm_rng = np.random.RandomState(seed)
+            self._vita_joint_train_rng = np.random.RandomState(seed + 3907)
+            self._vita_joint_eval_rng = np.random.RandomState(seed + 104729)
             self._vita_comm_noise_std = _env_float("ONPOLICY_COMM_NOISE_STD", 0.0)
             self._vita_comm_drop_prob = _env_float("ONPOLICY_COMM_PACKET_DROP_PROB", 0.0)
             self._vita_comm_malicious_prob = _env_float("ONPOLICY_COMM_MALICIOUS_AGENT_PROB", 0.0)
@@ -82,6 +100,41 @@ class SMACRunner(Runner):
             self._vita_comm_attack_stale_prob = _env_float("ONPOLICY_COMM_ATTACK_STALE_PROB", 0.0)
             self._vita_comm_attack_stale_steps = max(1, _env_int("ONPOLICY_COMM_ATTACK_STALE_STEPS", 1))
             self._vita_comm_attack_scope = _env_str("ONPOLICY_COMM_ATTACK_SCOPE", "sender").strip().lower() or "sender"
+            self._vita_node_attack_enable = bool(getattr(self.all_args, "vita_enable_node_attack", False))
+            self._vita_node_attack_budget = float(
+                np.clip(getattr(self.all_args, "vita_node_attack_budget", 0.0), 0.0, 1.0)
+            )
+            self._vita_edge_attack_enable = bool(getattr(self.all_args, "vita_enable_edge_attack", False))
+            self._vita_edge_attack_drop_budget = float(
+                np.clip(getattr(self.all_args, "vita_edge_attack_drop_budget", 0.0), 0.0, 1.0)
+            )
+            self._vita_edge_attack_stale_budget = float(
+                np.clip(getattr(self.all_args, "vita_edge_attack_stale_budget", 0.0), 0.0, 1.0)
+            )
+            self._vita_edge_attack_perturb_budget = float(
+                np.clip(getattr(self.all_args, "vita_edge_attack_perturb_budget", 0.0), 0.0, 1.0)
+            )
+            self._vita_edge_attack_perturb_scale = float(
+                max(0.0, getattr(self.all_args, "vita_edge_attack_perturb_scale", 0.0))
+            )
+            self._vita_temporal_reputation_enable = bool(
+                self.algorithm_name == "rvita"
+                and getattr(self.all_args, "vita_enable_temporal_sender_reputation", False)
+            )
+            self._vita_reputation_initial = float(
+                np.clip(getattr(self.all_args, "vita_reputation_initial_attack_prob", 0.2), 1e-5, 1.0 - 1e-5)
+            )
+            self._vita_reputation_stay_attacked = float(
+                np.clip(getattr(self.all_args, "vita_reputation_stay_attacked_prob", 0.98), 0.0, 1.0)
+            )
+            self._vita_reputation_attack_onset = float(
+                np.clip(getattr(self.all_args, "vita_reputation_attack_onset_prob", 0.005), 0.0, 1.0)
+            )
+            if self._vita_node_attack_enable and self._vita_edge_attack_stale_budget > 0.0:
+                raise NotImplementedError(
+                    "The joint node-link protocol currently supports node corruption plus independent edge drop/content "
+                    "corruption. Set vita_edge_attack_stale_budget=0 until stale labels are stored separately."
+                )
 
     def _uses_neighbor_comm(self) -> bool:
         return self.algorithm_name in {"rvita", "rtarmac"}
@@ -245,6 +298,163 @@ class SMACRunner(Runner):
         sampled = self._vita_sample_comm_malicious_senders(n_envs, self.num_agents)
         return self._vita_merge_comm_malicious_masks(sampled, env_mask)
 
+    def _vita_joint_attack_rng(self, *, eval_mode: bool = False):
+        return self._vita_joint_eval_rng if eval_mode else self._vita_joint_train_rng
+
+    def _vita_sample_budgeted_mask(self, valid_mask, budget: float, *, eval_mode: bool = False):
+        """Sample an expected-budget mask over each environment's valid items."""
+        valid = np.asarray(valid_mask, dtype=bool)
+        out = np.zeros_like(valid, dtype=bool)
+        budget = float(np.clip(budget, 0.0, 1.0))
+        rng = self._vita_joint_attack_rng(eval_mode=eval_mode)
+        if rng is None or budget <= 0.0 or valid.size == 0:
+            return out
+
+        for env_i in range(valid.shape[0]):
+            flat_valid = np.flatnonzero(valid[env_i].reshape(-1))
+            if flat_valid.size == 0:
+                continue
+            expected = float(flat_valid.size) * budget
+            count = int(np.floor(expected))
+            if rng.rand() < (expected - count):
+                count += 1
+            count = min(count, int(flat_valid.size))
+            if count <= 0:
+                continue
+            selected = rng.choice(flat_valid, size=count, replace=False)
+            flat_out = out[env_i].reshape(-1)
+            flat_out[selected] = True
+        return out
+
+    def _vita_sample_node_attack_senders(self, n_envs: int, *, alive=None, eval_mode: bool = False):
+        if (not self._vita_node_attack_enable) or self._vita_node_attack_budget <= 0.0:
+            return np.zeros((n_envs, self.num_agents), dtype=bool)
+        if alive is None:
+            valid = np.ones((n_envs, self.num_agents), dtype=bool)
+        else:
+            valid = np.asarray(alive, dtype=np.float32)
+            if valid.ndim == 3 and valid.shape[-1] == 1:
+                valid = valid[..., 0]
+            valid = valid > 0.5
+        return self._vita_sample_budgeted_mask(
+            valid,
+            self._vita_node_attack_budget,
+            eval_mode=eval_mode,
+        )
+
+    def _vita_gather_node_attack_labels(self, neighbor_idx, neighbor_masks, node_attack_senders):
+        if node_attack_senders is None:
+            return np.zeros_like(neighbor_masks, dtype=np.float32)
+        neighbor_idx = np.asarray(neighbor_idx, dtype=np.int64)
+        env_ids = np.arange(neighbor_idx.shape[0])[:, None, None]
+        labels = np.asarray(node_attack_senders, dtype=bool)[env_ids, neighbor_idx][..., None]
+        return labels.astype(np.float32) * np.asarray(neighbor_masks, dtype=np.float32)
+
+    def _vita_sample_joint_link_effects(self, neighbor_masks, *, eval_mode: bool = False):
+        valid = np.asarray(neighbor_masks, dtype=np.float32) > 0.5
+        drop = np.zeros_like(valid, dtype=bool)
+        stale = np.zeros_like(valid, dtype=bool)
+        perturb = np.zeros_like(valid, dtype=bool)
+        noise = np.zeros((*valid.shape[:-1], self._vita_latent_dim), dtype=np.float32)
+        if not self._vita_edge_attack_enable:
+            return drop.astype(np.float32), stale.astype(np.float32), perturb.astype(np.float32), noise
+
+        drop = self._vita_sample_budgeted_mask(
+            valid,
+            self._vita_edge_attack_drop_budget,
+            eval_mode=eval_mode,
+        )
+        remaining = valid & (~drop)
+        stale = self._vita_sample_budgeted_mask(
+            remaining,
+            self._vita_edge_attack_stale_budget,
+            eval_mode=eval_mode,
+        )
+        remaining = remaining & (~stale)
+        perturb = self._vita_sample_budgeted_mask(
+            remaining,
+            self._vita_edge_attack_perturb_budget,
+            eval_mode=eval_mode,
+        )
+
+        rng = self._vita_joint_attack_rng(eval_mode=eval_mode)
+        if rng is not None and perturb.any() and self._vita_edge_attack_perturb_scale > 0.0:
+            raw = rng.normal(size=noise.shape).astype(np.float32)
+            raw_norm = np.linalg.norm(raw, axis=-1, keepdims=True)
+            direction = raw / np.maximum(raw_norm, 1e-6)
+            reference_norm = np.sqrt(float(max(1, self._vita_latent_dim)))
+            noise = (
+                direction
+                * float(self._vita_edge_attack_perturb_scale)
+                * reference_norm
+                * perturb.astype(np.float32)
+            )
+        return drop.astype(np.float32), stale.astype(np.float32), perturb.astype(np.float32), noise
+
+    def _vita_new_sender_reputation(self, n_envs: int):
+        return np.full(
+            (int(n_envs), self.num_agents, self.num_agents),
+            self._vita_reputation_initial,
+            dtype=np.float32,
+        )
+
+    def _vita_predict_sender_reputation(self, *, eval_mode: bool = False):
+        table = self._vita_eval_sender_reputation if eval_mode else self._vita_train_sender_reputation
+        if table is None:
+            n_envs = self.n_eval_rollout_threads if eval_mode else self.n_rollout_threads
+            table = self._vita_new_sender_reputation(n_envs)
+        if self._vita_temporal_reputation_enable:
+            table = (
+                self._vita_reputation_stay_attacked * table
+                + self._vita_reputation_attack_onset * (1.0 - table)
+            ).astype(np.float32)
+            np.clip(table, 1e-5, 1.0 - 1e-5, out=table)
+        if eval_mode:
+            self._vita_eval_sender_reputation = table
+        else:
+            self._vita_train_sender_reputation = table
+        return table
+
+    def _vita_gather_sender_reputation(self, neighbor_idx, *, eval_mode: bool = False):
+        table = self._vita_eval_sender_reputation if eval_mode else self._vita_train_sender_reputation
+        if table is None:
+            table = self._vita_predict_sender_reputation(eval_mode=eval_mode)
+        neighbor_idx = np.asarray(neighbor_idx, dtype=np.int64)
+        env_ids = np.arange(neighbor_idx.shape[0])[:, None, None]
+        receiver_ids = np.arange(neighbor_idx.shape[1])[None, :, None]
+        return table[env_ids, receiver_ids, neighbor_idx][..., None].astype(np.float32)
+
+    def _vita_update_sender_reputation(
+        self,
+        neighbor_idx,
+        neighbor_channel_masks,
+        posterior,
+        *,
+        eval_mode: bool = False,
+    ) -> None:
+        if not self._vita_temporal_reputation_enable or posterior is None:
+            return
+        table = self._vita_eval_sender_reputation if eval_mode else self._vita_train_sender_reputation
+        if table is None:
+            return
+        neighbor_idx = np.asarray(neighbor_idx, dtype=np.int64)
+        received = np.asarray(neighbor_channel_masks, dtype=np.float32)[..., 0] > 0.5
+        posterior = np.asarray(posterior, dtype=np.float32)[..., 0]
+        env_ids, receiver_ids, slot_ids = np.nonzero(received)
+        if env_ids.size == 0:
+            return
+        sender_ids = neighbor_idx[env_ids, receiver_ids, slot_ids]
+        updated = posterior[env_ids, receiver_ids, slot_ids]
+        table[env_ids, receiver_ids, sender_ids] = np.clip(updated, 1e-5, 1.0 - 1e-5)
+
+    def _vita_reset_sender_reputation_rows(self, dones_env, *, eval_mode: bool = False) -> None:
+        table = self._vita_eval_sender_reputation if eval_mode else self._vita_train_sender_reputation
+        if table is None:
+            return
+        rows = np.asarray(dones_env, dtype=bool)
+        if rows.any():
+            table[rows] = self._vita_reputation_initial
+
     def _sanitize_actions(self, actions, available_actions):
         if actions is None or available_actions is None:
             return actions
@@ -378,7 +588,7 @@ class SMACRunner(Runner):
             for step in range(self.episode_length):
                 # Sample actions
                 if self._uses_neighbor_comm():
-                    values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_channel_noise, comm_drop_ratio, comm_stale_ratio = self.collect(step)
+                    values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_channel_noise, comm_drop_ratio, comm_stale_ratio = self.collect(step)
                     comm_drop_ratios.append(float(comm_drop_ratio))
                     comm_stale_ratios.append(float(comm_stale_ratio))
                 else:
@@ -405,7 +615,7 @@ class SMACRunner(Runner):
                 if self._uses_neighbor_comm():
                     data = obs, share_obs, rewards, dones, infos, available_actions, \
                         values, actions, action_log_probs, \
-                        rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_channel_noise
+                        rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_channel_noise
                 else:
                     data = obs, share_obs, rewards, dones, infos, available_actions, \
                            values, actions, action_log_probs, \
@@ -467,6 +677,7 @@ class SMACRunner(Runner):
                         "belief_error",
                         "belief_self_conf",
                         "belief_comm_conf",
+                        "reliable_evidence_mass",
                         "route_w_self",
                         "route_w_social",
                         "route_w_prior",
@@ -493,6 +704,41 @@ class SMACRunner(Runner):
                         "comm_env_neighbors",
                         "comm_effective_neighbors",
                         "comm_attention_entropy",
+                        "node_attack_rate",
+                        "edge_attack_rate",
+                        "node_keep_mean",
+                        "edge_keep_mean",
+                        "attacked_node_keep_ratio",
+                        "attacked_edge_keep_ratio",
+                        "malicious_acc",
+                        "malicious_precision",
+                        "malicious_recall",
+                        "malicious_f1",
+                        "malicious_pred_pos_rate",
+                        "malicious_target_pos_rate",
+                        "node_attack_acc",
+                        "node_attack_precision",
+                        "node_attack_recall",
+                        "node_attack_f1",
+                        "node_reputation_prior_mean",
+                        "node_reputation_posterior_mean",
+                        "node_reputation_attacked_mean",
+                        "node_reputation_clean_mean",
+                        "node_reputation_gap",
+                        "node_evidence_abs_mean",
+                        "node_evidence_weight_mean",
+                        "preliminary_edge_attack_mean",
+                        "malicious_keep_ratio",
+                        "clean_keep_ratio",
+                        "receiver_threshold_mean",
+                        "receiver_keep_rate",
+                        "receiver_threshold_loss",
+                        "receiver_gate_supervision_loss",
+                        "message_recovery_loss",
+                        "message_recovery_raw",
+                        "recovery_confidence_mean",
+                        "recovery_active_ratio",
+                        "recovered_drop_ratio",
                     }
                 },
             }
@@ -572,6 +818,14 @@ class SMACRunner(Runner):
             self._vita_comm_malicious_senders = self._vita_sample_comm_malicious_senders(
                 self.n_rollout_threads, self.num_agents
             )
+            self._vita_node_attack_senders = self._vita_sample_node_attack_senders(
+                self.n_rollout_threads,
+                alive=self._vita_alive,
+                eval_mode=False,
+            )
+            self._vita_train_sender_reputation = self._vita_new_sender_reputation(
+                self.n_rollout_threads
+            )
             self._vita_reset_context_history(
                 obs,
                 self.buffer.rnn_states[0],
@@ -584,6 +838,11 @@ class SMACRunner(Runner):
         if self._uses_neighbor_comm():
             obs_now = self.buffer.obs[step]
             raw_neighbor_obs, neighbor_masks, neighbor_idx, base_neighbor_malicious = self._vita_compute_neighbors(obs_now)
+            self._vita_predict_sender_reputation(eval_mode=False)
+            neighbor_node_prior = self._vita_gather_sender_reputation(
+                neighbor_idx,
+                eval_mode=False,
+            )
             raw_neighbor_rnn_states = self._vita_gather_neighbor_rnn_states(self.buffer.rnn_states[step], neighbor_idx)
             act_dim = int(self.envs.action_space[0].n)
             neighbor_action_labels = np.zeros(
@@ -596,6 +855,21 @@ class SMACRunner(Runner):
                 base_neighbor_malicious,
                 eval_mode=False,
             )
+            node_attack_labels = self._vita_gather_node_attack_labels(
+                neighbor_idx,
+                neighbor_masks,
+                self._vita_node_attack_senders,
+            )
+            joint_drop, joint_stale, _joint_perturb, joint_noise = self._vita_sample_joint_link_effects(
+                neighbor_masks,
+                eval_mode=False,
+            )
+            drop_edges = np.maximum(drop_edges, joint_drop)
+            stale_edges = np.maximum(stale_edges, joint_stale) * (1.0 - drop_edges)
+            neighbor_channel_masks = neighbor_channel_masks * (1.0 - joint_drop)
+            neighbor_channel_noise = (neighbor_channel_noise + joint_noise) * neighbor_channel_masks
+            if self._vita_node_attack_enable:
+                neighbor_malicious = node_attack_labels
             neighbor_obs, neighbor_rnn_states, step_neighbor_actions = self._vita_apply_stale_context(
                 raw_neighbor_obs,
                 raw_neighbor_rnn_states,
@@ -604,7 +878,18 @@ class SMACRunner(Runner):
                 stale_edges,
                 eval_mode=False,
             )
-            step_context_kwargs = {}
+            step_context_kwargs = {
+                "neighbor_actions": step_neighbor_actions.reshape(
+                    -1, step_neighbor_actions.shape[2], step_neighbor_actions.shape[3]
+                ),
+                "neighbor_malicious": neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
+                "neighbor_channel_masks": neighbor_channel_masks.reshape(
+                    -1, neighbor_channel_masks.shape[2], 1
+                ),
+                "neighbor_channel_noise": neighbor_channel_noise.reshape(
+                    -1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]
+                ),
+            }
             if self.algorithm_name == "rtarmac":
                 step_context_kwargs["neighbor_rnn_states"] = neighbor_rnn_states.reshape(
                     -1,
@@ -612,13 +897,13 @@ class SMACRunner(Runner):
                     neighbor_rnn_states.shape[3],
                     neighbor_rnn_states.shape[4],
                 )
+            else:
+                step_context_kwargs["neighbor_node_prior"] = neighbor_node_prior.reshape(
+                    -1, neighbor_node_prior.shape[2], 1
+                )
             self.trainer.policy.set_step_context(
                 neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
                 neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
-                step_neighbor_actions.reshape(-1, step_neighbor_actions.shape[2], step_neighbor_actions.shape[3]),
-                neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
-                neighbor_channel_masks.reshape(-1, neighbor_channel_masks.shape[2], 1),
-                neighbor_channel_noise.reshape(-1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]),
                 **step_context_kwargs,
             )
         value, action, action_log_prob, rnn_state, rnn_state_critic \
@@ -638,6 +923,17 @@ class SMACRunner(Runner):
             actions = self._sanitize_actions(actions, self.buffer.available_actions[step])
 
         if self._uses_neighbor_comm():
+            posterior = getattr(self.trainer.policy, "last_node_attack_posterior", None)
+            if posterior is not None and self.algorithm_name == "rvita":
+                posterior = np.asarray(posterior, dtype=np.float32).reshape(
+                    neighbor_node_prior.shape
+                )
+                self._vita_update_sender_reputation(
+                    neighbor_idx,
+                    neighbor_channel_masks,
+                    posterior,
+                    eval_mode=False,
+                )
             current_neighbor_actions = self._vita_gather_neighbor_actions(actions, neighbor_idx)
             _, _, current_neighbor_actions = self._vita_apply_stale_context(
                 raw_neighbor_obs,
@@ -659,6 +955,7 @@ class SMACRunner(Runner):
                 neighbor_obs,
                 neighbor_rnn_states,
                 neighbor_masks,
+                neighbor_node_prior,
                 current_neighbor_actions,
                 neighbor_malicious,
                 neighbor_channel_masks,
@@ -672,7 +969,7 @@ class SMACRunner(Runner):
     def insert(self, data):
         if self._uses_neighbor_comm():
             obs, share_obs, rewards, dones, infos, available_actions, \
-                values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_channel_noise = data
+                values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_channel_noise = data
         else:
             obs, share_obs, rewards, dones, infos, available_actions, \
                 values, actions, action_log_probs, rnn_states, rnn_states_critic = data
@@ -713,6 +1010,7 @@ class SMACRunner(Runner):
                 neighbor_actions=neighbor_actions,
                 neighbor_masks=neighbor_masks,
                 neighbor_malicious=neighbor_malicious,
+                neighbor_node_prior=neighbor_node_prior,
                 neighbor_channel_masks=neighbor_channel_masks,
                 neighbor_channel_noise=neighbor_channel_noise,
             )
@@ -723,6 +1021,7 @@ class SMACRunner(Runner):
                 eval_mode=False,
             )
             self._vita_update_meta(infos, dones_env=dones_env)
+            self._vita_reset_sender_reputation_rows(dones_env, eval_mode=False)
         else:
             self.buffer.insert(share_obs, obs, rnn_states, rnn_states_critic,
                                actions, action_log_probs, values, rewards, masks, bad_masks, active_masks, available_actions)
@@ -924,6 +1223,14 @@ class SMACRunner(Runner):
                         self._vita_comm_malicious_senders[idx] = False
                     else:
                         self._vita_comm_malicious_senders[idx] = sampled
+                    node_sampled = self._vita_sample_node_attack_senders(
+                        int(idx.sum()),
+                        alive=alive[idx],
+                        eval_mode=False,
+                    )
+                    if self._vita_node_attack_senders is None or self._vita_node_attack_senders.shape != alive.shape:
+                        self._vita_node_attack_senders = np.zeros_like(alive, dtype=bool)
+                    self._vita_node_attack_senders[idx] = node_sampled
 
     def log_train(self, train_infos, total_num_steps):
         train_infos["average_step_rewards"] = np.mean(self.buffer.rewards)
@@ -952,6 +1259,7 @@ class SMACRunner(Runner):
         eval_alive = None
         eval_prev_actions = None
         eval_comm_malicious_senders = None
+        eval_node_attack_senders = None
         captured_eval_debug_steps = None
         captured_eval_debug_won = False
         captured_eval_debug_episode = -1
@@ -961,6 +1269,14 @@ class SMACRunner(Runner):
             eval_alive = np.ones((self.n_eval_rollout_threads, self.num_agents), dtype=np.float32)
             eval_comm_malicious_senders = self._vita_sample_comm_malicious_senders(
                 self.n_eval_rollout_threads, self.num_agents
+            )
+            eval_node_attack_senders = self._vita_sample_node_attack_senders(
+                self.n_eval_rollout_threads,
+                alive=eval_alive,
+                eval_mode=True,
+            )
+            self._vita_eval_sender_reputation = self._vita_new_sender_reputation(
+                self.n_eval_rollout_threads
             )
             self._vita_reset_context_history(eval_obs, eval_rnn_states, eval_mode=True)
         eval_debug_histories = None
@@ -986,6 +1302,11 @@ class SMACRunner(Runner):
                         raw_neighbor_obs, neighbor_masks, neighbor_idx, base_neighbor_malicious = self._vita_compute_neighbors(
                             eval_obs, positions=eval_positions, alive=eval_alive, comm_malicious_senders=eval_comm_malicious_senders
                         )
+                        self._vita_predict_sender_reputation(eval_mode=True)
+                        neighbor_node_prior = self._vita_gather_sender_reputation(
+                            neighbor_idx,
+                            eval_mode=True,
+                        )
                         raw_neighbor_rnn_states = self._vita_gather_neighbor_rnn_states(eval_rnn_states, neighbor_idx)
                         neighbor_channel_masks, neighbor_channel_noise, neighbor_malicious, _drop_edges, stale_edges = self._vita_sample_channel_effects(
                             neighbor_masks,
@@ -993,6 +1314,20 @@ class SMACRunner(Runner):
                             base_neighbor_malicious,
                             eval_mode=True,
                         )
+                        node_attack_labels = self._vita_gather_node_attack_labels(
+                            neighbor_idx,
+                            neighbor_masks,
+                            eval_node_attack_senders,
+                        )
+                        joint_drop, joint_stale, _joint_perturb, joint_noise = self._vita_sample_joint_link_effects(
+                            neighbor_masks,
+                            eval_mode=True,
+                        )
+                        neighbor_channel_masks = neighbor_channel_masks * (1.0 - joint_drop)
+                        stale_edges = np.maximum(stale_edges, joint_stale) * neighbor_channel_masks
+                        neighbor_channel_noise = (neighbor_channel_noise + joint_noise) * neighbor_channel_masks
+                        if self._vita_node_attack_enable:
+                            neighbor_malicious = node_attack_labels
                         act_dim = int(self.eval_envs.action_space[0].n)
                         if eval_prev_actions is not None:
                             raw_neighbor_prev_actions = self._vita_gather_neighbor_actions(eval_prev_actions, neighbor_idx)
@@ -1009,7 +1344,20 @@ class SMACRunner(Runner):
                             stale_edges,
                             eval_mode=True,
                         )
-                        step_context_kwargs = {}
+                        step_context_kwargs = {
+                            "neighbor_actions": neighbor_prev_actions.reshape(
+                                -1, neighbor_prev_actions.shape[2], neighbor_prev_actions.shape[3]
+                            ),
+                            "neighbor_malicious": neighbor_malicious.reshape(
+                                -1, neighbor_malicious.shape[2], 1
+                            ),
+                            "neighbor_channel_masks": neighbor_channel_masks.reshape(
+                                -1, neighbor_channel_masks.shape[2], 1
+                            ),
+                            "neighbor_channel_noise": neighbor_channel_noise.reshape(
+                                -1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]
+                            ),
+                        }
                         if self.algorithm_name == "rtarmac":
                             step_context_kwargs["neighbor_rnn_states"] = neighbor_rnn_states.reshape(
                                 -1,
@@ -1017,13 +1365,13 @@ class SMACRunner(Runner):
                                 neighbor_rnn_states.shape[3],
                                 neighbor_rnn_states.shape[4],
                             )
+                        else:
+                            step_context_kwargs["neighbor_node_prior"] = neighbor_node_prior.reshape(
+                                -1, neighbor_node_prior.shape[2], 1
+                            )
                         self.trainer.policy.set_step_context(
                             neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
                             neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
-                            neighbor_prev_actions.reshape(-1, neighbor_prev_actions.shape[2], neighbor_prev_actions.shape[3]),
-                            neighbor_malicious.reshape(-1, neighbor_malicious.shape[2], 1),
-                            neighbor_channel_masks.reshape(-1, neighbor_channel_masks.shape[2], 1),
-                            neighbor_channel_noise.reshape(-1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]),
                             **step_context_kwargs,
                         )
                     eval_actions, eval_rnn_states = \
@@ -1034,6 +1382,18 @@ class SMACRunner(Runner):
                                                 deterministic=True)
                 eval_actions = np.array(np.split(_t2n(eval_actions), self.n_eval_rollout_threads))
                 eval_rnn_states = np.array(np.split(_t2n(eval_rnn_states), self.n_eval_rollout_threads))
+                if self._uses_neighbor_comm() and self.algorithm_name == "rvita":
+                    posterior = getattr(self.trainer.policy, "last_node_attack_posterior", None)
+                    if posterior is not None:
+                        posterior = np.asarray(posterior, dtype=np.float32).reshape(
+                            neighbor_node_prior.shape
+                        )
+                        self._vita_update_sender_reputation(
+                            neighbor_idx,
+                            neighbor_channel_masks,
+                            posterior,
+                            eval_mode=True,
+                        )
 
                 if eval_debug_histories is not None:
                     step_debug = self._vita_split_act_debug(
@@ -1066,6 +1426,7 @@ class SMACRunner(Runner):
                         eval_mode=True,
                     )
                     self._vita_update_meta(eval_infos, dones_env=eval_dones_env, positions=eval_positions, alive=eval_alive)
+                    self._vita_reset_sender_reputation_rows(eval_dones_env, eval_mode=True)
                     idx = np.asarray(eval_dones_env, dtype=bool)
                     if idx.any():
                         sampled = self._vita_sample_comm_malicious_senders(int(idx.sum()), self.num_agents)
@@ -1075,6 +1436,14 @@ class SMACRunner(Runner):
                             eval_comm_malicious_senders[idx] = False
                         else:
                             eval_comm_malicious_senders[idx] = sampled
+                        node_sampled = self._vita_sample_node_attack_senders(
+                            int(idx.sum()),
+                            alive=eval_alive[idx],
+                            eval_mode=True,
+                        )
+                        if eval_node_attack_senders is None or eval_node_attack_senders.shape != eval_alive.shape:
+                            eval_node_attack_senders = np.zeros_like(eval_alive, dtype=bool)
+                        eval_node_attack_senders[idx] = node_sampled
 
                 eval_rnn_states[eval_dones_env == True] = np.zeros(((eval_dones_env == True).sum(), self.num_agents, self.recurrent_N, self.hidden_size), dtype=np.float32)
 

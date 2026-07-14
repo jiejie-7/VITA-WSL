@@ -6,6 +6,8 @@ from .node_attack_model import NodeAttackModel
 from .edge_attack_model import EdgeAttackModel
 from .dynamic_topk_router import DynamicTopKRouter
 from .receiver_threshold_router import ReceiverThresholdRouter
+from .temporal_sender_reputation import TemporalSenderReputation
+from .trust_conditioned_message_recovery import TrustConditionedMessageRecovery
 
 __all__ = [
     "FeatureEncoder",
@@ -16,4 +18,6 @@ __all__ = [
     "EdgeAttackModel",
     "DynamicTopKRouter",
     "ReceiverThresholdRouter",
+    "TemporalSenderReputation",
+    "TrustConditionedMessageRecovery",
 ]

@@ -104,6 +104,9 @@ class R_VITAPolicy:
             trust_lambda=float(getattr(args, "vita_trust_lambda", 0.1)),
             trust_node_weight=float(getattr(args, "vita_trust_node_weight", 1.0)),
             trust_malicious_weight=float(getattr(args, "vita_trust_malicious_weight", 1.0)),
+            trust_preliminary_edge_weight=float(
+                getattr(args, "vita_trust_preliminary_edge_weight", 0.5)
+            ),
             trust_margin_weight=float(getattr(args, "vita_trust_margin_weight", 0.5)),
             trust_margin=float(getattr(args, "vita_trust_margin", 0.1)),
             trust_action_loss_weight=float(getattr(args, "vita_trust_action_loss_weight", 1.0)),
@@ -153,6 +156,9 @@ class R_VITAPolicy:
             edge_attack_stale_budget=float(getattr(args, "vita_edge_attack_stale_budget", 0.0)),
             edge_attack_perturb_budget=float(getattr(args, "vita_edge_attack_perturb_budget", 0.0)),
             edge_attack_perturb_scale=float(getattr(args, "vita_edge_attack_perturb_scale", 0.25)),
+            edge_attack_relative_perturb=bool(
+                getattr(args, "vita_edge_attack_relative_perturb", False)
+            ),
             enable_dynamic_topk=bool(getattr(args, "vita_enable_dynamic_topk", False)),
             dynamic_topk_min_k=int(getattr(args, "vita_dynamic_topk_min_k", 1)),
             dynamic_topk_max_k=int(getattr(args, "vita_dynamic_topk_max_k", 3)),
@@ -164,6 +170,28 @@ class R_VITAPolicy:
             receiver_threshold_temperature=float(getattr(args, "vita_receiver_threshold_temperature", 0.15)),
             receiver_threshold_target_keep_rate=float(getattr(args, "vita_receiver_threshold_target_keep_rate", 0.4)),
             receiver_threshold_keep_weight=float(getattr(args, "vita_receiver_threshold_keep_weight", 0.0)),
+            receiver_threshold_supervision_weight=float(
+                getattr(args, "vita_receiver_threshold_supervision_weight", 0.0)
+            ),
+            enable_temporal_sender_reputation=bool(
+                getattr(args, "vita_enable_temporal_sender_reputation", False)
+            ),
+            reputation_initial_attack_prob=float(
+                getattr(args, "vita_reputation_initial_attack_prob", 0.2)
+            ),
+            reputation_evidence_scale=float(getattr(args, "vita_reputation_evidence_scale", 1.0)),
+            reputation_evidence_clip=float(getattr(args, "vita_reputation_evidence_clip", 2.0)),
+            reputation_brier_weight=float(getattr(args, "vita_reputation_brier_weight", 0.0)),
+            enable_message_recovery=bool(getattr(args, "vita_enable_message_recovery", False)),
+            message_recovery_loss_weight=float(
+                getattr(args, "vita_message_recovery_loss_weight", 0.0)
+            ),
+            message_recovery_confidence_weight=float(
+                getattr(args, "vita_message_recovery_confidence_weight", 0.0)
+            ),
+            message_recovery_confidence_temperature=float(
+                getattr(args, "vita_message_recovery_confidence_temperature", 0.5)
+            ),
         )
 
         self.agent = VITAAgent(agent_cfg).to(device)
@@ -189,6 +217,7 @@ class R_VITAPolicy:
                 self.agent.prior_predictor.parameters(),
                 self.agent.dynamic_topk_router.parameters(),
                 self.agent.receiver_threshold_router.parameters(),
+                self.agent.message_recovery.parameters(),
                 self.agent.neighbor_norm.parameters(),
                 self.agent.policy_head.parameters(),
             )
@@ -215,8 +244,10 @@ class R_VITAPolicy:
         self._neighbor_masks: Optional[np.ndarray] = None
         self._neighbor_actions: Optional[np.ndarray] = None
         self._neighbor_malicious: Optional[np.ndarray] = None
+        self._neighbor_node_prior: Optional[np.ndarray] = None
         self._neighbor_channel_masks: Optional[np.ndarray] = None
         self._neighbor_channel_noise: Optional[np.ndarray] = None
+        self.last_node_attack_posterior: Optional[np.ndarray] = None
         self.enable_act_debug = False
         self.last_act_debug: dict[str, np.ndarray] = {}
 
@@ -264,6 +295,7 @@ class R_VITAPolicy:
         neighbor_masks: np.ndarray,
         neighbor_actions: Optional[np.ndarray] = None,
         neighbor_malicious: Optional[np.ndarray] = None,
+        neighbor_node_prior: Optional[np.ndarray] = None,
         neighbor_channel_masks: Optional[np.ndarray] = None,
         neighbor_channel_noise: Optional[np.ndarray] = None,
     ) -> None:
@@ -271,6 +303,7 @@ class R_VITAPolicy:
         self._neighbor_masks = neighbor_masks
         self._neighbor_actions = neighbor_actions
         self._neighbor_malicious = neighbor_malicious
+        self._neighbor_node_prior = neighbor_node_prior
         self._neighbor_channel_masks = neighbor_channel_masks
         self._neighbor_channel_noise = neighbor_channel_noise
 
@@ -325,6 +358,9 @@ class R_VITAPolicy:
         neighbor_malicious = None
         if self._neighbor_malicious is not None:
             neighbor_malicious = check(self._neighbor_malicious).to(device=self.device, dtype=torch.float32)
+        neighbor_node_prior = None
+        if self._neighbor_node_prior is not None:
+            neighbor_node_prior = check(self._neighbor_node_prior).to(device=self.device, dtype=torch.float32)
         neighbor_channel_masks = None
         if self._neighbor_channel_masks is not None:
             neighbor_channel_masks = check(self._neighbor_channel_masks).to(device=self.device, dtype=torch.float32)
@@ -350,6 +386,7 @@ class R_VITAPolicy:
             neighbor_channel_noise,
             neighbor_actions,
             neighbor_malicious,
+            neighbor_node_prior,
             rnn_states_actor[:, 0],
             rnn_states_critic[:, 0],
             masks,
@@ -362,6 +399,7 @@ class R_VITAPolicy:
         action_log_probs = out["log_probs"]
         next_rnn_actor = out["next_actor_state"].unsqueeze(1)
         next_rnn_critic = out["next_critic_state"].unsqueeze(1)
+        self.last_node_attack_posterior = out["node_attack_posterior"].detach().cpu().numpy()
         return values, actions, action_log_probs, next_rnn_actor, next_rnn_critic
 
     def get_values(self, cent_obs, rnn_states_critic, masks):
@@ -382,6 +420,7 @@ class R_VITAPolicy:
         neighbor_obs,
         neighbor_actions,
         neighbor_masks,
+        neighbor_node_prior,
         neighbor_channel_masks,
         neighbor_channel_noise,
         neighbor_malicious,
@@ -406,6 +445,9 @@ class R_VITAPolicy:
         neighbor_obs = check(neighbor_obs).to(device=self.device, dtype=torch.float32)
         neighbor_actions = check(neighbor_actions).to(device=self.device, dtype=torch.float32)
         neighbor_masks = check(neighbor_masks).to(device=self.device, dtype=torch.float32)
+        neighbor_node_prior = None if neighbor_node_prior is None else check(neighbor_node_prior).to(
+            device=self.device, dtype=torch.float32
+        )
         neighbor_channel_masks = None if neighbor_channel_masks is None else check(neighbor_channel_masks).to(device=self.device, dtype=torch.float32)
         neighbor_channel_noise = None if neighbor_channel_noise is None else check(neighbor_channel_noise).to(device=self.device, dtype=torch.float32)
         neighbor_malicious = None if neighbor_malicious is None else check(neighbor_malicious).to(device=self.device, dtype=torch.float32)
@@ -435,6 +477,7 @@ class R_VITAPolicy:
                 neighbor_channel_noise,
                 neighbor_actions,
                 neighbor_malicious,
+                neighbor_node_prior,
                 action,
                 rnn_states_actor[:, 0],
                 rnn_states_critic[:, 0],
@@ -456,6 +499,7 @@ class R_VITAPolicy:
                 "belief_error": float(eval_out["belief_error"].item()),
                 "belief_self_conf": float(eval_out["belief_self_conf"].item()),
                 "belief_comm_conf": float(eval_out["belief_comm_conf"].item()),
+                "reliable_evidence_mass": float(eval_out["reliable_evidence_mass"].item()),
                 "route_w_self": float(eval_out["route_w_self"].item()),
                 "route_w_social": float(eval_out["route_w_social"].item()),
                 "route_w_prior": float(eval_out["route_w_prior"].item()),
@@ -476,6 +520,18 @@ class R_VITAPolicy:
                 "malicious_f1": float(eval_out["malicious_f1"].item()),
                 "malicious_pred_pos_rate": float(eval_out["malicious_pred_pos_rate"].item()),
                 "malicious_target_pos_rate": float(eval_out["malicious_target_pos_rate"].item()),
+                "node_attack_acc": float(eval_out["node_attack_acc"].item()),
+                "node_attack_precision": float(eval_out["node_attack_precision"].item()),
+                "node_attack_recall": float(eval_out["node_attack_recall"].item()),
+                "node_attack_f1": float(eval_out["node_attack_f1"].item()),
+                "node_reputation_prior_mean": float(eval_out["node_reputation_prior_mean"].item()),
+                "node_reputation_posterior_mean": float(eval_out["node_reputation_posterior_mean"].item()),
+                "node_reputation_attacked_mean": float(eval_out["node_reputation_attacked_mean"].item()),
+                "node_reputation_clean_mean": float(eval_out["node_reputation_clean_mean"].item()),
+                "node_reputation_gap": float(eval_out["node_reputation_gap"].item()),
+                "node_evidence_abs_mean": float(eval_out["node_evidence_abs_mean"].item()),
+                "node_evidence_weight_mean": float(eval_out["node_evidence_weight_mean"].item()),
+                "preliminary_edge_attack_mean": float(eval_out["preliminary_edge_attack_mean"].item()),
                 "kept_malicious_ratio": float(eval_out["kept_malicious_ratio"].item()),
                 "dropped_malicious_ratio": float(eval_out["dropped_malicious_ratio"].item()),
                 "malicious_keep_ratio": float(eval_out["malicious_keep_ratio"].item()),
@@ -485,6 +541,12 @@ class R_VITAPolicy:
                 "receiver_threshold_mean": float(eval_out["receiver_threshold_mean"].item()),
                 "receiver_keep_rate": float(eval_out["receiver_keep_rate"].item()),
                 "receiver_threshold_loss": float(eval_out["receiver_threshold_loss"].item()),
+                "receiver_gate_supervision_loss": float(eval_out["receiver_gate_supervision_loss"].item()),
+                "message_recovery_loss": float(eval_out["message_recovery_loss"].item()),
+                "message_recovery_raw": float(eval_out["message_recovery_raw"].item()),
+                "recovery_confidence_mean": float(eval_out["recovery_confidence_mean"].item()),
+                "recovery_active_ratio": float(eval_out["recovery_active_ratio"].item()),
+                "recovered_drop_ratio": float(eval_out["recovered_drop_ratio"].item()),
             }
 
             if self._use_policy_active_masks and active_masks is not None:
@@ -511,6 +573,8 @@ class R_VITAPolicy:
         neighbor_obs = neighbor_obs.view(T, N, neighbor_obs.size(1), -1)
         neighbor_actions = neighbor_actions.view(T, N, neighbor_actions.size(1), -1)
         neighbor_masks = neighbor_masks.view(T, N, neighbor_masks.size(1), -1)
+        if neighbor_node_prior is not None:
+            neighbor_node_prior = neighbor_node_prior.view(T, N, neighbor_node_prior.size(1), -1)
         if neighbor_channel_masks is not None:
             neighbor_channel_masks = neighbor_channel_masks.view(T, N, neighbor_channel_masks.size(1), -1)
         if neighbor_channel_noise is not None:
@@ -530,6 +594,7 @@ class R_VITAPolicy:
         belief_error_list = []
         belief_self_conf_list = []
         belief_comm_conf_list = []
+        reliable_evidence_mass_list = []
         route_w_self_list = []
         route_w_social_list = []
         route_w_prior_list = []
@@ -547,6 +612,18 @@ class R_VITAPolicy:
         malicious_f1_list = []
         malicious_pred_pos_rate_list = []
         malicious_target_pos_rate_list = []
+        node_attack_acc_list = []
+        node_attack_precision_list = []
+        node_attack_recall_list = []
+        node_attack_f1_list = []
+        node_reputation_prior_mean_list = []
+        node_reputation_posterior_mean_list = []
+        node_reputation_attacked_mean_list = []
+        node_reputation_clean_mean_list = []
+        node_reputation_gap_list = []
+        node_evidence_abs_mean_list = []
+        node_evidence_weight_mean_list = []
+        preliminary_edge_attack_mean_list = []
         kept_malicious_ratio_list = []
         dropped_malicious_ratio_list = []
         malicious_keep_ratio_list = []
@@ -556,6 +633,14 @@ class R_VITAPolicy:
         receiver_threshold_mean_list = []
         receiver_keep_rate_list = []
         receiver_threshold_loss_list = []
+        receiver_gate_supervision_loss_list = []
+        message_recovery_loss_list = []
+        message_recovery_raw_list = []
+        recovery_confidence_mean_list = []
+        recovery_active_ratio_list = []
+        recovered_drop_ratio_list = []
+        node_keep_mean_list = []
+        edge_keep_mean_list = []
         comm_strength = None
         comm_enabled = None
         trust_strength = None
@@ -577,6 +662,7 @@ class R_VITAPolicy:
                 None if neighbor_channel_noise is None else neighbor_channel_noise[t],
                 neighbor_actions[t],
                 None if neighbor_malicious is None else neighbor_malicious[t],
+                None if neighbor_node_prior is None else neighbor_node_prior[t],
                 action[t],
                 rnn_actor,
                 rnn_critic,
@@ -595,6 +681,7 @@ class R_VITAPolicy:
             belief_error_list.append(_scalar_metric(eval_out["belief_error"], device=self.device))
             belief_self_conf_list.append(_scalar_metric(eval_out["belief_self_conf"], device=self.device))
             belief_comm_conf_list.append(_scalar_metric(eval_out["belief_comm_conf"], device=self.device))
+            reliable_evidence_mass_list.append(_scalar_metric(eval_out["reliable_evidence_mass"], device=self.device))
             route_w_self_list.append(_scalar_metric(eval_out["route_w_self"], device=self.device))
             route_w_social_list.append(_scalar_metric(eval_out["route_w_social"], device=self.device))
             route_w_prior_list.append(_scalar_metric(eval_out["route_w_prior"], device=self.device))
@@ -612,6 +699,18 @@ class R_VITAPolicy:
             malicious_f1_list.append(_scalar_metric(eval_out["malicious_f1"], device=self.device))
             malicious_pred_pos_rate_list.append(_scalar_metric(eval_out["malicious_pred_pos_rate"], device=self.device))
             malicious_target_pos_rate_list.append(_scalar_metric(eval_out["malicious_target_pos_rate"], device=self.device))
+            node_attack_acc_list.append(_scalar_metric(eval_out["node_attack_acc"], device=self.device))
+            node_attack_precision_list.append(_scalar_metric(eval_out["node_attack_precision"], device=self.device))
+            node_attack_recall_list.append(_scalar_metric(eval_out["node_attack_recall"], device=self.device))
+            node_attack_f1_list.append(_scalar_metric(eval_out["node_attack_f1"], device=self.device))
+            node_reputation_prior_mean_list.append(_scalar_metric(eval_out["node_reputation_prior_mean"], device=self.device))
+            node_reputation_posterior_mean_list.append(_scalar_metric(eval_out["node_reputation_posterior_mean"], device=self.device))
+            node_reputation_attacked_mean_list.append(_scalar_metric(eval_out["node_reputation_attacked_mean"], device=self.device))
+            node_reputation_clean_mean_list.append(_scalar_metric(eval_out["node_reputation_clean_mean"], device=self.device))
+            node_reputation_gap_list.append(_scalar_metric(eval_out["node_reputation_gap"], device=self.device))
+            node_evidence_abs_mean_list.append(_scalar_metric(eval_out["node_evidence_abs_mean"], device=self.device))
+            node_evidence_weight_mean_list.append(_scalar_metric(eval_out["node_evidence_weight_mean"], device=self.device))
+            preliminary_edge_attack_mean_list.append(_scalar_metric(eval_out["preliminary_edge_attack_mean"], device=self.device))
             kept_malicious_ratio_list.append(_scalar_metric(eval_out["kept_malicious_ratio"], device=self.device))
             dropped_malicious_ratio_list.append(_scalar_metric(eval_out["dropped_malicious_ratio"], device=self.device))
             malicious_keep_ratio_list.append(_scalar_metric(eval_out["malicious_keep_ratio"], device=self.device))
@@ -621,6 +720,14 @@ class R_VITAPolicy:
             receiver_threshold_mean_list.append(_scalar_metric(eval_out["receiver_threshold_mean"], device=self.device))
             receiver_keep_rate_list.append(_scalar_metric(eval_out["receiver_keep_rate"], device=self.device))
             receiver_threshold_loss_list.append(_scalar_metric(eval_out["receiver_threshold_loss"], device=self.device))
+            receiver_gate_supervision_loss_list.append(_scalar_metric(eval_out["receiver_gate_supervision_loss"], device=self.device))
+            message_recovery_loss_list.append(_scalar_metric(eval_out["message_recovery_loss"], device=self.device))
+            message_recovery_raw_list.append(_scalar_metric(eval_out["message_recovery_raw"], device=self.device))
+            recovery_confidence_mean_list.append(_scalar_metric(eval_out["recovery_confidence_mean"], device=self.device))
+            recovery_active_ratio_list.append(_scalar_metric(eval_out["recovery_active_ratio"], device=self.device))
+            recovered_drop_ratio_list.append(_scalar_metric(eval_out["recovered_drop_ratio"], device=self.device))
+            node_keep_mean_list.append(_scalar_metric(eval_out["node_keep_mean"], device=self.device))
+            edge_keep_mean_list.append(_scalar_metric(eval_out["edge_keep_mean"], device=self.device))
             if comm_strength is None:
                 comm_strength = _scalar_metric(eval_out["comm_strength"], device=self.device)
                 comm_enabled = _scalar_metric(eval_out["comm_enabled"], device=self.device)
@@ -640,6 +747,7 @@ class R_VITAPolicy:
         belief_error = torch.stack(belief_error_list, dim=0).mean()
         belief_self_conf = torch.stack(belief_self_conf_list, dim=0).mean()
         belief_comm_conf = torch.stack(belief_comm_conf_list, dim=0).mean()
+        reliable_evidence_mass = torch.stack(reliable_evidence_mass_list, dim=0).mean()
         route_w_self = torch.stack(route_w_self_list, dim=0).mean()
         route_w_social = torch.stack(route_w_social_list, dim=0).mean()
         route_w_prior = torch.stack(route_w_prior_list, dim=0).mean()
@@ -658,6 +766,18 @@ class R_VITAPolicy:
         malicious_f1 = torch.stack(malicious_f1_list, dim=0).mean() if malicious_f1_list else torch.zeros((), device=self.device)
         malicious_pred_pos_rate = torch.stack(malicious_pred_pos_rate_list, dim=0).mean() if malicious_pred_pos_rate_list else torch.zeros((), device=self.device)
         malicious_target_pos_rate = torch.stack(malicious_target_pos_rate_list, dim=0).mean() if malicious_target_pos_rate_list else torch.zeros((), device=self.device)
+        node_attack_acc = torch.stack(node_attack_acc_list, dim=0).mean() if node_attack_acc_list else torch.zeros((), device=self.device)
+        node_attack_precision = torch.stack(node_attack_precision_list, dim=0).mean() if node_attack_precision_list else torch.zeros((), device=self.device)
+        node_attack_recall = torch.stack(node_attack_recall_list, dim=0).mean() if node_attack_recall_list else torch.zeros((), device=self.device)
+        node_attack_f1 = torch.stack(node_attack_f1_list, dim=0).mean() if node_attack_f1_list else torch.zeros((), device=self.device)
+        node_reputation_prior_mean = torch.stack(node_reputation_prior_mean_list, dim=0).mean() if node_reputation_prior_mean_list else torch.zeros((), device=self.device)
+        node_reputation_posterior_mean = torch.stack(node_reputation_posterior_mean_list, dim=0).mean() if node_reputation_posterior_mean_list else torch.zeros((), device=self.device)
+        node_reputation_attacked_mean = torch.stack(node_reputation_attacked_mean_list, dim=0).mean() if node_reputation_attacked_mean_list else torch.zeros((), device=self.device)
+        node_reputation_clean_mean = torch.stack(node_reputation_clean_mean_list, dim=0).mean() if node_reputation_clean_mean_list else torch.zeros((), device=self.device)
+        node_reputation_gap = torch.stack(node_reputation_gap_list, dim=0).mean() if node_reputation_gap_list else torch.zeros((), device=self.device)
+        node_evidence_abs_mean = torch.stack(node_evidence_abs_mean_list, dim=0).mean() if node_evidence_abs_mean_list else torch.zeros((), device=self.device)
+        node_evidence_weight_mean = torch.stack(node_evidence_weight_mean_list, dim=0).mean() if node_evidence_weight_mean_list else torch.zeros((), device=self.device)
+        preliminary_edge_attack_mean = torch.stack(preliminary_edge_attack_mean_list, dim=0).mean() if preliminary_edge_attack_mean_list else torch.zeros((), device=self.device)
         kept_malicious_ratio = torch.stack(kept_malicious_ratio_list, dim=0).mean() if kept_malicious_ratio_list else torch.zeros((), device=self.device)
         dropped_malicious_ratio = torch.stack(dropped_malicious_ratio_list, dim=0).mean() if dropped_malicious_ratio_list else torch.zeros((), device=self.device)
         malicious_keep_ratio = torch.stack(malicious_keep_ratio_list, dim=0).mean() if malicious_keep_ratio_list else torch.zeros((), device=self.device)
@@ -672,8 +792,8 @@ class R_VITAPolicy:
         consistency_malicious_gap = torch.zeros((), device=self.device)
         node_attack_rate = torch.stack(node_attack_rate_list, dim=0).mean() if node_attack_rate_list else torch.zeros((), device=self.device)
         edge_attack_rate = torch.stack(edge_attack_rate_list, dim=0).mean() if edge_attack_rate_list else torch.zeros((), device=self.device)
-        node_keep_mean = torch.zeros((), device=self.device)
-        edge_keep_mean = torch.zeros((), device=self.device)
+        node_keep_mean = torch.stack(node_keep_mean_list, dim=0).mean() if node_keep_mean_list else torch.zeros((), device=self.device)
+        edge_keep_mean = torch.stack(edge_keep_mean_list, dim=0).mean() if edge_keep_mean_list else torch.zeros((), device=self.device)
         attacked_node_keep_ratio = torch.stack(attacked_node_keep_ratio_list, dim=0).mean() if attacked_node_keep_ratio_list else torch.zeros((), device=self.device)
         attacked_edge_keep_ratio = torch.stack(attacked_edge_keep_ratio_list, dim=0).mean() if attacked_edge_keep_ratio_list else torch.zeros((), device=self.device)
         dynamic_k_mean = torch.zeros((), device=self.device)
@@ -682,6 +802,12 @@ class R_VITAPolicy:
         receiver_threshold_mean = torch.stack(receiver_threshold_mean_list, dim=0).mean() if receiver_threshold_mean_list else torch.zeros((), device=self.device)
         receiver_keep_rate = torch.stack(receiver_keep_rate_list, dim=0).mean() if receiver_keep_rate_list else torch.zeros((), device=self.device)
         receiver_threshold_loss = torch.stack(receiver_threshold_loss_list, dim=0).mean() if receiver_threshold_loss_list else torch.zeros((), device=self.device)
+        receiver_gate_supervision_loss = torch.stack(receiver_gate_supervision_loss_list, dim=0).mean() if receiver_gate_supervision_loss_list else torch.zeros((), device=self.device)
+        message_recovery_loss = torch.stack(message_recovery_loss_list, dim=0).mean() if message_recovery_loss_list else torch.zeros((), device=self.device)
+        message_recovery_raw = torch.stack(message_recovery_raw_list, dim=0).mean() if message_recovery_raw_list else torch.zeros((), device=self.device)
+        recovery_confidence_mean = torch.stack(recovery_confidence_mean_list, dim=0).mean() if recovery_confidence_mean_list else torch.zeros((), device=self.device)
+        recovery_active_ratio = torch.stack(recovery_active_ratio_list, dim=0).mean() if recovery_active_ratio_list else torch.zeros((), device=self.device)
+        recovered_drop_ratio = torch.stack(recovered_drop_ratio_list, dim=0).mean() if recovered_drop_ratio_list else torch.zeros((), device=self.device)
         residual_gate_mean = torch.zeros((), device=self.device)
         residual_gate_max = torch.zeros((), device=self.device)
         residual_comm_ratio = torch.zeros((), device=self.device)
@@ -693,6 +819,7 @@ class R_VITAPolicy:
             "belief_error": float(belief_error.item()),
             "belief_self_conf": float(belief_self_conf.item()),
             "belief_comm_conf": float(belief_comm_conf.item()),
+            "reliable_evidence_mass": float(reliable_evidence_mass.item()),
             "route_w_self": float(route_w_self.item()),
             "route_w_social": float(route_w_social.item()),
             "route_w_prior": float(route_w_prior.item()),
@@ -721,6 +848,12 @@ class R_VITAPolicy:
             "receiver_threshold_mean": float(receiver_threshold_mean.item()),
             "receiver_keep_rate": float(receiver_keep_rate.item()),
             "receiver_threshold_loss": float(receiver_threshold_loss.item()),
+            "receiver_gate_supervision_loss": float(receiver_gate_supervision_loss.item()),
+            "message_recovery_loss": float(message_recovery_loss.item()),
+            "message_recovery_raw": float(message_recovery_raw.item()),
+            "recovery_confidence_mean": float(recovery_confidence_mean.item()),
+            "recovery_active_ratio": float(recovery_active_ratio.item()),
+            "recovered_drop_ratio": float(recovered_drop_ratio.item()),
             "comm_strength": float(comm_strength.item()) if comm_strength is not None else 0.0,
             "trust_strength": float(trust_strength.item()) if trust_strength is not None else 0.0,
             "comm_enabled": float(comm_enabled.item()) if comm_enabled is not None else 0.0,
@@ -733,6 +866,18 @@ class R_VITAPolicy:
             "malicious_f1": float(malicious_f1.item()),
             "malicious_pred_pos_rate": float(malicious_pred_pos_rate.item()),
             "malicious_target_pos_rate": float(malicious_target_pos_rate.item()),
+            "node_attack_acc": float(node_attack_acc.item()),
+            "node_attack_precision": float(node_attack_precision.item()),
+            "node_attack_recall": float(node_attack_recall.item()),
+            "node_attack_f1": float(node_attack_f1.item()),
+            "node_reputation_prior_mean": float(node_reputation_prior_mean.item()),
+            "node_reputation_posterior_mean": float(node_reputation_posterior_mean.item()),
+            "node_reputation_attacked_mean": float(node_reputation_attacked_mean.item()),
+            "node_reputation_clean_mean": float(node_reputation_clean_mean.item()),
+            "node_reputation_gap": float(node_reputation_gap.item()),
+            "node_evidence_abs_mean": float(node_evidence_abs_mean.item()),
+            "node_evidence_weight_mean": float(node_evidence_weight_mean.item()),
+            "preliminary_edge_attack_mean": float(preliminary_edge_attack_mean.item()),
             "kept_malicious_ratio": float(kept_malicious_ratio.item()),
             "dropped_malicious_ratio": float(dropped_malicious_ratio.item()),
             "malicious_keep_ratio": float(malicious_keep_ratio.item()),
@@ -767,6 +912,9 @@ class R_VITAPolicy:
         neighbor_malicious = None
         if self._neighbor_malicious is not None:
             neighbor_malicious = check(self._neighbor_malicious).to(device=self.device, dtype=torch.float32)
+        neighbor_node_prior = None
+        if self._neighbor_node_prior is not None:
+            neighbor_node_prior = check(self._neighbor_node_prior).to(device=self.device, dtype=torch.float32)
         neighbor_channel_masks = None
         if self._neighbor_channel_masks is not None:
             neighbor_channel_masks = check(self._neighbor_channel_masks).to(device=self.device, dtype=torch.float32)
@@ -789,6 +937,7 @@ class R_VITAPolicy:
             neighbor_channel_noise,
             neighbor_actions,
             neighbor_malicious,
+            neighbor_node_prior,
             rnn_states_actor[:, 0],
             dummy_critic[:, 0],
             masks,
@@ -805,7 +954,14 @@ class R_VITAPolicy:
                 "edge_utility",
                 "edge_malicious_prob",
                 "edge_attack_mask",
+                "edge_drop_mask",
+                "edge_corrupt_mask",
                 "node_attack_mask",
+                "node_attack_prior",
+                "node_attack_posterior",
+                "preliminary_edge_attack_prob",
+                "repair_confidence",
+                "repair_alpha",
             ):
                 value = out.get(key)
                 if value is not None:
@@ -813,4 +969,5 @@ class R_VITAPolicy:
             self.last_act_debug = debug
         else:
             self.last_act_debug = {}
+        self.last_node_attack_posterior = out["node_attack_posterior"].detach().cpu().numpy()
         return out["actions"], out["next_actor_state"].unsqueeze(1)
