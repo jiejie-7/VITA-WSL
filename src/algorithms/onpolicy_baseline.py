@@ -32,6 +32,14 @@ def _as_float(value: Any, *, name: str) -> float:
         raise ValueError(f"Expected float for '{name}', got: {value!r}") from exc
 
 
+def _sender_reputation_mode(model_cfg: Dict[str, Any]) -> str:
+    mode = str(model_cfg.get("sender_reputation_mode", "legacy")).strip().lower()
+    valid_modes = {"legacy", "temporal", "instant", "off"}
+    if mode not in valid_modes:
+        raise ValueError(f"Expected model.sender_reputation_mode in {sorted(valid_modes)}, got {mode!r}")
+    return mode
+
+
 def _serialize_int_list(value: Any) -> str:
     if value is None:
         return ""
@@ -178,6 +186,10 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_vib_consistency_weight", str(vib_consistency_weight)]
         args += ["--vita_vib_consistency_noise_std", str(vib_consistency_noise_std)]
         args += ["--vita_attn_bias_coef", str(_as_float(model_cfg.get("attn_bias_coef", 1.0), name="model.attn_bias_coef"))]
+        args += [
+            "--vita_trust_attention_mode",
+            str(model_cfg.get("trust_attention_mode", "legacy_coupled")),
+        ]
         args += ["--vita_trust_lambda", str(_as_float(model_cfg.get("trust_lambda", 0.1), name="model.trust_lambda"))]
         args += ["--vita_trust_node_weight", str(_as_float(model_cfg.get("trust_node_weight", 1.0), name="model.trust_node_weight"))]
         args += ["--vita_trust_malicious_weight", str(_as_float(model_cfg.get("trust_malicious_weight", 1.0), name="model.trust_malicious_weight"))]
@@ -245,9 +257,11 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_receiver_threshold_min", str(_as_float(model_cfg.get("receiver_threshold_min", 0.05), name="model.receiver_threshold_min"))]
         args += ["--vita_receiver_threshold_max", str(_as_float(model_cfg.get("receiver_threshold_max", 0.55), name="model.receiver_threshold_max"))]
         args += ["--vita_receiver_threshold_temperature", str(_as_float(model_cfg.get("receiver_threshold_temperature", 0.15), name="model.receiver_threshold_temperature"))]
+        args += ["--vita_receiver_threshold_topk_k", str(_as_int(model_cfg.get("receiver_threshold_topk_k", 0), name="model.receiver_threshold_topk_k"))]
         args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
         args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
         args += ["--vita_receiver_threshold_supervision_weight", str(_as_float(model_cfg.get("receiver_threshold_supervision_weight", 0.0), name="model.receiver_threshold_supervision_weight"))]
+        args += ["--vita_sender_reputation_mode", _sender_reputation_mode(model_cfg)]
         if bool(model_cfg.get("enable_temporal_sender_reputation", False)):
             _flag_store_true(args, "vita_enable_temporal_sender_reputation", True)
         args += ["--vita_reputation_initial_attack_prob", str(_as_float(model_cfg.get("reputation_initial_attack_prob", 0.2), name="model.reputation_initial_attack_prob"))]
@@ -431,6 +445,10 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_vib_consistency_weight", str(vib_consistency_weight)]
         args += ["--vita_vib_consistency_noise_std", str(vib_consistency_noise_std)]
         args += ["--vita_attn_bias_coef", str(_as_float(model_cfg.get("attn_bias_coef", 1.0), name="model.attn_bias_coef"))]
+        args += [
+            "--vita_trust_attention_mode",
+            str(model_cfg.get("trust_attention_mode", "legacy_coupled")),
+        ]
         args += ["--vita_trust_lambda", str(_as_float(model_cfg.get("trust_lambda", 0.1), name="model.trust_lambda"))]
         args += ["--vita_trust_node_weight", str(_as_float(model_cfg.get("trust_node_weight", 1.0), name="model.trust_node_weight"))]
         args += ["--vita_trust_malicious_weight", str(_as_float(model_cfg.get("trust_malicious_weight", 1.0), name="model.trust_malicious_weight"))]
@@ -496,9 +514,11 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_receiver_threshold_min", str(_as_float(model_cfg.get("receiver_threshold_min", 0.05), name="model.receiver_threshold_min"))]
         args += ["--vita_receiver_threshold_max", str(_as_float(model_cfg.get("receiver_threshold_max", 0.55), name="model.receiver_threshold_max"))]
         args += ["--vita_receiver_threshold_temperature", str(_as_float(model_cfg.get("receiver_threshold_temperature", 0.15), name="model.receiver_threshold_temperature"))]
+        args += ["--vita_receiver_threshold_topk_k", str(_as_int(model_cfg.get("receiver_threshold_topk_k", 0), name="model.receiver_threshold_topk_k"))]
         args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
         args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
         args += ["--vita_receiver_threshold_supervision_weight", str(_as_float(model_cfg.get("receiver_threshold_supervision_weight", 0.0), name="model.receiver_threshold_supervision_weight"))]
+        args += ["--vita_sender_reputation_mode", _sender_reputation_mode(model_cfg)]
         if bool(model_cfg.get("enable_temporal_sender_reputation", False)):
             _flag_store_true(args, "vita_enable_temporal_sender_reputation", True)
         args += ["--vita_reputation_initial_attack_prob", str(_as_float(model_cfg.get("reputation_initial_attack_prob", 0.2), name="model.reputation_initial_attack_prob"))]

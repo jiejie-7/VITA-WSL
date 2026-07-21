@@ -60,6 +60,7 @@ class VITAAgentConfig:
     trust_topk_k: int = 0
     trust_gate_floor: float = 0.0
     attn_bias_coef: float = 1.0
+    trust_attention_mode: str = "legacy_coupled"
     trust_malicious_gate_coef: float = 1.0
     allocation_sharpness: float = 1.0
     allocation_floor: float = 0.0
@@ -96,10 +97,12 @@ class VITAAgentConfig:
     receiver_threshold_min: float = 0.05
     receiver_threshold_max: float = 0.55
     receiver_threshold_temperature: float = 0.15
+    receiver_threshold_topk_k: int = 0
     receiver_threshold_target_keep_rate: float = 0.4
     receiver_threshold_keep_weight: float = 0.0
     receiver_threshold_supervision_weight: float = 0.0
     enable_temporal_sender_reputation: bool = False
+    sender_reputation_mode: str = "legacy"
     reputation_initial_attack_prob: float = 0.2
     reputation_evidence_scale: float = 1.0
     reputation_evidence_clip: float = 2.0
@@ -131,6 +134,7 @@ class VITAAgent(torch.nn.Module):
             cfg.attn_bias_coef,
             cfg.kl_free_bits,
             attention_only=cfg.attention_only,
+            trust_attention_mode=cfg.trust_attention_mode,
         )
         self.node_attacker = NodeAttackModel(
             enable=cfg.enable_node_attack,
@@ -158,9 +162,11 @@ class VITAAgent(torch.nn.Module):
             min_threshold=cfg.receiver_threshold_min,
             max_threshold=cfg.receiver_threshold_max,
             temperature=cfg.receiver_threshold_temperature,
+            topk_k=cfg.receiver_threshold_topk_k,
         )
         self.temporal_sender_reputation = TemporalSenderReputation(
             enable=cfg.enable_temporal_sender_reputation,
+            mode=cfg.sender_reputation_mode,
             initial_attack_prob=cfg.reputation_initial_attack_prob,
             evidence_scale=cfg.reputation_evidence_scale,
             evidence_clip=cfg.reputation_evidence_clip,
@@ -506,15 +512,15 @@ class VITAAgent(torch.nn.Module):
             low_reliability = sorted_reliability.gather(1, q_index).clamp(0.0, 1.0)
             low_reliability = torch.where(valid_count > 0, low_reliability, torch.zeros_like(low_reliability))
             comm_conf = 0.5 * mean_reliability + 0.5 * low_reliability
-            use_temporal_reputation = bool(
-                getattr(self.cfg, "enable_temporal_sender_reputation", False)
+            use_source_aware_reputation = self.temporal_sender_reputation.mode in (
+                "temporal", "instant", "off"
             )
-            if edge_malicious_prob is not None and not use_temporal_reputation:
+            if edge_malicious_prob is not None and not use_source_aware_reputation:
                 malicious_prob = torch.nan_to_num(edge_malicious_prob, nan=1.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
                 clean_prob = (1.0 - malicious_prob).clamp(0.0, 1.0)
                 clean_conf = (clean_prob * valid).sum(dim=1) / denom
                 comm_conf = comm_conf * clean_conf
-            if edge_consistency is not None and not use_temporal_reputation:
+            if edge_consistency is not None and not use_source_aware_reputation:
                 consistency = torch.nan_to_num(edge_consistency, nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
                 consistency_conf = (consistency * valid).sum(dim=1) / denom
                 comm_conf = comm_conf * consistency_conf
@@ -707,10 +713,12 @@ class VITAAgent(torch.nn.Module):
             edge_clean_prob=1.0 - preliminary_edge_prob,
         )
         node_attack_posterior = reputation_out["attack_posterior"]
+        sender_reputation_active = self.temporal_sender_reputation.mode != "off"
         trust_logits, confidence_trust, malicious_logits, utility_logits = (
             self.trust_predictor.predict_from_evidence(
                 evidence,
                 node_attack_posterior,
+                condition_on_node_posterior=sender_reputation_active,
             )
         )
         node_logits = reputation_out["posterior_logits"]
@@ -722,7 +730,7 @@ class VITAAgent(torch.nn.Module):
         node_keep = (1.0 - node_malicious_prob).clamp(0.0, 1.0)
         malicious_gate = (1.0 - malicious_gate_coef * malicious_prob).clamp(0.0, 1.0)
         utility_score = torch.sigmoid(utility_logits).clamp(0.0, 1.0)
-        if bool(getattr(self.cfg, "enable_temporal_sender_reputation", False)):
+        if self.temporal_sender_reputation.mode in {"temporal", "instant", "off"}:
             edge_keep = malicious_gate.clamp(1e-6, 1.0)
         else:
             edge_keep = ((1.0 - mix) * confidence_trust + mix * malicious_gate).clamp(1e-6, 1.0)
@@ -859,7 +867,12 @@ class VITAAgent(torch.nn.Module):
                 ce = ce / denom
                 loss = loss + action_weight * (ce * valid.float()).sum() / valid.float().sum().clamp_min(1.0)
 
-        if node_logits is not None and node_targets is not None:
+        sender_reputation_active = self.temporal_sender_reputation.mode != "off"
+        if (
+            sender_reputation_active
+            and node_logits is not None
+            and node_targets is not None
+        ):
             node_mask = torch.ones_like(node_logits, dtype=torch.bool)
             supervision_mask = node_supervision_mask if node_supervision_mask is not None else neighbor_mask
             if supervision_mask is not None:
@@ -986,6 +999,7 @@ class VITAAgent(torch.nn.Module):
             base_trust_mask,
             base_comm_mask,
             recv_features=base_feat,
+            valid_mask=base_trust_mask,
         )
         base_policy_input = self.residual(self_feat, base_comm, self.comm_enabled, self.comm_strength)
         base_logits = self._mask_logits(self.policy_head(base_policy_input), avail_actions)
@@ -1011,6 +1025,7 @@ class VITAAgent(torch.nn.Module):
             trust_batch.reshape(B * K, K, 1),
             comm_batch.reshape(B * K, K, 1),
             recv_features=feat_batch,
+            valid_mask=trust_batch.reshape(B * K, K, 1),
         )
         policy_flat = self.residual(self_batch, comm_flat, self.comm_enabled, self.comm_strength)
         logits_flat = self._mask_logits(self.policy_head(policy_flat), None if avail_actions is None else avail_actions.unsqueeze(1).expand(B, K, -1).reshape(B * K, -1))
@@ -1117,6 +1132,11 @@ class VITAAgent(torch.nn.Module):
                 "topk_budget_loss": zero,
                 "receiver_threshold_mean": zero,
                 "receiver_keep_rate": zero,
+                "receiver_threshold_candidate_count": zero,
+                "receiver_threshold_under_topk_rate": zero,
+                "receiver_topk_mask_agreement": zero,
+                "receiver_topk_selected_count": zero,
+                "receiver_topk_keep_rate": zero,
                 "receiver_threshold_loss": zero,
                 "receiver_gate_supervision_loss": zero,
                 "message_recovery_loss": zero,
@@ -1288,6 +1308,11 @@ class VITAAgent(torch.nn.Module):
         dynamic_budget_mean = torch.ones_like(dynamic_k_mean)
         receiver_threshold_mean = self._zero_scalar(self_feat)
         receiver_keep_rate = self._zero_scalar(self_feat)
+        receiver_threshold_candidate_count = self._zero_scalar(self_feat)
+        receiver_threshold_under_topk_rate = self._zero_scalar(self_feat)
+        receiver_topk_mask_agreement = self._zero_scalar(self_feat)
+        receiver_topk_selected_count = self._zero_scalar(self_feat)
+        receiver_topk_keep_rate = self._zero_scalar(self_feat)
         receiver_threshold_loss = self._zero_scalar(self_feat)
         receiver_gate_supervision_loss = self._zero_scalar(self_feat)
         if receiver_self_conf is None:
@@ -1310,14 +1335,27 @@ class VITAAgent(torch.nn.Module):
                 communication_mask,
             )
             trust_strength = float(self.trust_strength)
+            threshold_topk_k = int(max(0, getattr(self.cfg, "receiver_threshold_topk_k", 0)))
+            if threshold_topk_k > 0:
+                threshold_gate = (
+                    threshold_out["topk_st_gate"] if training else threshold_out["topk_hard_gate"]
+                )
+            else:
+                threshold_gate = threshold_out["soft_gate"]
             gate_scores = (
                 (1.0 - trust_strength) * communication_mask
-                + trust_strength * threshold_out["soft_gate"]
+                + trust_strength * threshold_gate
             ).clamp(0.0, 1.0)
             dynamic_k_mean = self._zero_scalar(self_feat)
             dynamic_budget_mean = self._zero_scalar(self_feat)
             receiver_threshold_mean = threshold_out["threshold"].mean()
             receiver_keep_rate = threshold_out["keep_rate_soft"].mean()
+            receiver_threshold_candidate_count = threshold_out["threshold_candidate_count"]
+            receiver_threshold_under_topk_rate = threshold_out["threshold_under_topk_rate"]
+            receiver_topk_mask_agreement = threshold_out["topk_mask_agreement"]
+            if threshold_topk_k > 0:
+                receiver_topk_selected_count = threshold_out["topk_selected_count"]
+                receiver_topk_keep_rate = threshold_out["topk_keep_rate"]
             keep_weight = float(max(0.0, getattr(self.cfg, "receiver_threshold_keep_weight", 0.0)))
             if training and keep_weight > 0.0:
                 target = float(max(0.0, min(1.0, getattr(self.cfg, "receiver_threshold_target_keep_rate", 0.35))))
@@ -1406,6 +1444,7 @@ class VITAAgent(torch.nn.Module):
             attn_trust_mask,
             aggregate_mask,
             recv_features=recv_feat,
+            valid_mask=communication_mask,
         )
         comm_feat = self.comm_dropout(comm_feat)
 
@@ -1431,7 +1470,11 @@ class VITAAgent(torch.nn.Module):
                 node_supervision_mask=attacked_recv_mask,
                 edge_supervision_mask=attacked_recv_mask,
             )
-            brier_weight = float(max(0.0, getattr(self.cfg, "reputation_brier_weight", 0.0)))
+            brier_weight = (
+                float(max(0.0, getattr(self.cfg, "reputation_brier_weight", 0.0)))
+                if self.temporal_sender_reputation.mode != "off"
+                else 0.0
+            )
             if brier_weight > 0.0:
                 valid = attacked_recv_mask
                 brier = (
@@ -1670,6 +1713,11 @@ class VITAAgent(torch.nn.Module):
             "topk_budget_loss": topk_budget_loss,
             "receiver_threshold_mean": receiver_threshold_mean_metric,
             "receiver_keep_rate": receiver_keep_rate_metric,
+            "receiver_threshold_candidate_count": receiver_threshold_candidate_count,
+            "receiver_threshold_under_topk_rate": receiver_threshold_under_topk_rate,
+            "receiver_topk_mask_agreement": receiver_topk_mask_agreement,
+            "receiver_topk_selected_count": receiver_topk_selected_count,
+            "receiver_topk_keep_rate": receiver_topk_keep_rate,
             "receiver_threshold_loss": receiver_threshold_loss_metric,
             "receiver_gate_supervision_loss": receiver_gate_supervision_loss_metric,
             "message_recovery_loss": recovery_out["recovery_loss"],

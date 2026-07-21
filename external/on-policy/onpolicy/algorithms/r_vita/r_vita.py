@@ -310,6 +310,11 @@ class R_VITA:
             "topk_budget_loss": 0.0,
             "receiver_threshold_mean": 0.0,
             "receiver_keep_rate": 0.0,
+            "receiver_threshold_candidate_count": 0.0,
+            "receiver_threshold_under_topk_rate": 0.0,
+            "receiver_topk_mask_agreement": 0.0,
+            "receiver_topk_selected_count": 0.0,
+            "receiver_topk_keep_rate": 0.0,
             "receiver_threshold_loss": 0.0,
             "receiver_gate_supervision_loss": 0.0,
             "message_recovery_loss": 0.0,
@@ -417,6 +422,11 @@ class R_VITA:
                 train_info["topk_budget_loss"] += float(debug.get("topk_budget_loss", 0.0))
                 train_info["receiver_threshold_mean"] += float(debug.get("receiver_threshold_mean", 0.0))
                 train_info["receiver_keep_rate"] += float(debug.get("receiver_keep_rate", 0.0))
+                train_info["receiver_threshold_candidate_count"] += float(debug.get("receiver_threshold_candidate_count", 0.0))
+                train_info["receiver_threshold_under_topk_rate"] += float(debug.get("receiver_threshold_under_topk_rate", 0.0))
+                train_info["receiver_topk_mask_agreement"] += float(debug.get("receiver_topk_mask_agreement", 0.0))
+                train_info["receiver_topk_selected_count"] += float(debug.get("receiver_topk_selected_count", 0.0))
+                train_info["receiver_topk_keep_rate"] += float(debug.get("receiver_topk_keep_rate", 0.0))
                 train_info["receiver_threshold_loss"] += float(debug.get("receiver_threshold_loss", 0.0))
                 train_info["receiver_gate_supervision_loss"] += float(debug.get("receiver_gate_supervision_loss", 0.0))
                 train_info["message_recovery_loss"] += float(debug.get("message_recovery_loss", 0.0))

@@ -54,6 +54,7 @@ model:
   trust_consistency_weight: 0.0
   trust_consistency_margin: 0.05
   trust_consistency_noise_std: 0.0
+  trust_attention_mode: legacy_coupled
   trust_gate_floor: 0.0
   trust_gate_threshold: 0.0
   trust_malicious_gate_coef: 1.0

@@ -1,3 +1,5 @@
+# Legacy compatibility path for runs launched before 2026-07-14.
+# New experiments must use vita_mmm2_joint_node_link_recovery_v3_comm9_n5.yaml.
 algorithm: vita
 experiment_name: vita_mmm2_joint_node_link_recovery_v3_comm9_n5
 seed: 1

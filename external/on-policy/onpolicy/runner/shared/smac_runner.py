@@ -77,6 +77,7 @@ class SMACRunner(Runner):
         self._vita_edge_attack_perturb_budget = 0.0
         self._vita_edge_attack_perturb_scale = 0.0
         self._vita_temporal_reputation_enable = False
+        self._vita_sender_reputation_mode = "legacy"
         self._vita_reputation_initial = 0.2
         self._vita_reputation_stay_attacked = 0.98
         self._vita_reputation_attack_onset = 0.005
@@ -117,9 +118,23 @@ class SMACRunner(Runner):
             self._vita_edge_attack_perturb_scale = float(
                 max(0.0, getattr(self.all_args, "vita_edge_attack_perturb_scale", 0.0))
             )
+            requested_reputation_mode = str(
+                getattr(self.all_args, "vita_sender_reputation_mode", "legacy")
+            ).strip().lower()
+            valid_reputation_modes = {"legacy", "temporal", "instant", "off"}
+            if requested_reputation_mode not in valid_reputation_modes:
+                raise ValueError(
+                    f"Unsupported VITA sender reputation mode {requested_reputation_mode!r}"
+                )
+            legacy_temporal_enable = bool(
+                getattr(self.all_args, "vita_enable_temporal_sender_reputation", False)
+            )
+            self._vita_sender_reputation_mode = (
+                "temporal" if requested_reputation_mode == "legacy" and legacy_temporal_enable
+                else requested_reputation_mode
+            )
             self._vita_temporal_reputation_enable = bool(
-                self.algorithm_name == "rvita"
-                and getattr(self.all_args, "vita_enable_temporal_sender_reputation", False)
+                self.algorithm_name == "rvita" and self._vita_sender_reputation_mode == "temporal"
             )
             self._vita_reputation_initial = float(
                 np.clip(getattr(self.all_args, "vita_reputation_initial_attack_prob", 0.2), 1e-5, 1.0 - 1e-5)
@@ -732,6 +747,11 @@ class SMACRunner(Runner):
                         "clean_keep_ratio",
                         "receiver_threshold_mean",
                         "receiver_keep_rate",
+                        "receiver_threshold_candidate_count",
+                        "receiver_threshold_under_topk_rate",
+                        "receiver_topk_mask_agreement",
+                        "receiver_topk_selected_count",
+                        "receiver_topk_keep_rate",
                         "receiver_threshold_loss",
                         "receiver_gate_supervision_loss",
                         "message_recovery_loss",

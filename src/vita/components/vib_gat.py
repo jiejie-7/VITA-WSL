@@ -16,6 +16,7 @@ class VIBGATLayer(nn.Module):
         bias_coef: float,
         kl_free_bits: float = 0.0,
         attention_only: bool = False,
+        trust_attention_mode: str = "legacy_coupled",
     ):
         super().__init__()
         self.pre_norm = nn.LayerNorm(hidden_dim)
@@ -56,6 +57,13 @@ class VIBGATLayer(nn.Module):
         self.logvar_min = -8.0
         self.logvar_max = 4.0
         self.attention_only = bool(attention_only)
+        self.trust_attention_mode = str(trust_attention_mode).strip().lower()
+        valid_modes = {"legacy_coupled", "decoupled_value_gate"}
+        if self.trust_attention_mode not in valid_modes:
+            raise ValueError(
+                "trust_attention_mode must be one of "
+                f"{sorted(valid_modes)}, got {trust_attention_mode!r}"
+            )
 
     def encode_messages(
         self,
@@ -118,6 +126,7 @@ class VIBGATLayer(nn.Module):
         trust_mask: torch.Tensor,
         comm_mask: torch.Tensor,
         recv_features: torch.Tensor | None = None,
+        valid_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if recv_features is None:
             recv_features = self.decode_messages(recv_messages)
@@ -132,17 +141,33 @@ class VIBGATLayer(nn.Module):
         bias = self.bias_mlp(bias_input).squeeze(-1)
         attn_logits = attn_logits + self.bias_coef * bias
 
-        trust_mask = torch.nan_to_num(trust_mask, nan=1e-6, posinf=1.0, neginf=1e-6).clamp(min=1e-6, max=1.0)
-        trust_term = torch.log(trust_mask.squeeze(-1))
-        attn_logits = attn_logits + trust_term
+        if self.trust_attention_mode == "legacy_coupled":
+            trust_mask = torch.nan_to_num(
+                trust_mask, nan=1e-6, posinf=1.0, neginf=1e-6
+            ).clamp(min=1e-6, max=1.0)
+            attn_logits = attn_logits + torch.log(trust_mask.squeeze(-1))
+            neighbor_mask = torch.nan_to_num(
+                comm_mask.squeeze(-1), nan=0.0, posinf=0.0, neginf=0.0
+            ).clamp(0.0, 1.0)
+        else:
+            if valid_mask is None:
+                raise ValueError(
+                    "valid_mask is required when trust_attention_mode="
+                    "'decoupled_value_gate'"
+                )
+            neighbor_mask = torch.nan_to_num(
+                valid_mask.squeeze(-1), nan=0.0, posinf=0.0, neginf=0.0
+            ).clamp(0.0, 1.0)
 
-        neighbor_mask = torch.nan_to_num(comm_mask.squeeze(-1), nan=0.0, posinf=0.0, neginf=0.0).clamp(0.0, 1.0)
         attn_logits = attn_logits.masked_fill(neighbor_mask < 1e-6, -1e9)
         attn_weights = torch.softmax(attn_logits, dim=-1)
         attn_weights = attn_weights * neighbor_mask
         norm = attn_weights.sum(dim=-1, keepdim=True).clamp_min(1e-6)
         attn_weights = (attn_weights / norm).unsqueeze(-2)
-        weighted_values = values * comm_mask
+        value_gate = torch.nan_to_num(
+            comm_mask, nan=0.0, posinf=1.0, neginf=0.0
+        ).clamp(0.0, 1.0)
+        weighted_values = values * value_gate
         context = torch.matmul(attn_weights, weighted_values).squeeze(-2)
         comm_feat = self.out_proj(context)
         return comm_feat

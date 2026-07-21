@@ -136,6 +136,9 @@ class R_VITAPolicy:
             trust_gate_product=bool(getattr(args, "vita_trust_gate_product", False)),
             trust_decouple_allocation=bool(getattr(args, "vita_trust_decouple_allocation", False)),
             trust_use_utility_for_gate=not bool(getattr(args, "vita_trust_disable_utility_gate", False)),
+            trust_attention_mode=str(
+                getattr(args, "vita_trust_attention_mode", "legacy_coupled")
+            ),
             trust_gate_threshold=float(getattr(args, "vita_trust_gate_threshold", 0.0)),
             attn_bias_coef=float(getattr(args, "vita_attn_bias_coef", 1.0)),
             enable_belief_router=bool(getattr(args, "vita_enable_belief_router", False)),
@@ -168,6 +171,7 @@ class R_VITAPolicy:
             receiver_threshold_min=float(getattr(args, "vita_receiver_threshold_min", 0.05)),
             receiver_threshold_max=float(getattr(args, "vita_receiver_threshold_max", 0.55)),
             receiver_threshold_temperature=float(getattr(args, "vita_receiver_threshold_temperature", 0.15)),
+            receiver_threshold_topk_k=int(getattr(args, "vita_receiver_threshold_topk_k", 0)),
             receiver_threshold_target_keep_rate=float(getattr(args, "vita_receiver_threshold_target_keep_rate", 0.4)),
             receiver_threshold_keep_weight=float(getattr(args, "vita_receiver_threshold_keep_weight", 0.0)),
             receiver_threshold_supervision_weight=float(
@@ -175,6 +179,9 @@ class R_VITAPolicy:
             ),
             enable_temporal_sender_reputation=bool(
                 getattr(args, "vita_enable_temporal_sender_reputation", False)
+            ),
+            sender_reputation_mode=str(
+                getattr(args, "vita_sender_reputation_mode", "legacy")
             ),
             reputation_initial_attack_prob=float(
                 getattr(args, "vita_reputation_initial_attack_prob", 0.2)
@@ -540,6 +547,11 @@ class R_VITAPolicy:
                 "attacked_edge_keep_ratio": float(eval_out["attacked_edge_keep_ratio"].item()),
                 "receiver_threshold_mean": float(eval_out["receiver_threshold_mean"].item()),
                 "receiver_keep_rate": float(eval_out["receiver_keep_rate"].item()),
+                "receiver_threshold_candidate_count": float(eval_out["receiver_threshold_candidate_count"].item()),
+                "receiver_threshold_under_topk_rate": float(eval_out["receiver_threshold_under_topk_rate"].item()),
+                "receiver_topk_mask_agreement": float(eval_out["receiver_topk_mask_agreement"].item()),
+                "receiver_topk_selected_count": float(eval_out["receiver_topk_selected_count"].item()),
+                "receiver_topk_keep_rate": float(eval_out["receiver_topk_keep_rate"].item()),
                 "receiver_threshold_loss": float(eval_out["receiver_threshold_loss"].item()),
                 "receiver_gate_supervision_loss": float(eval_out["receiver_gate_supervision_loss"].item()),
                 "message_recovery_loss": float(eval_out["message_recovery_loss"].item()),
@@ -632,6 +644,11 @@ class R_VITAPolicy:
         attacked_edge_keep_ratio_list = []
         receiver_threshold_mean_list = []
         receiver_keep_rate_list = []
+        receiver_threshold_candidate_count_list = []
+        receiver_threshold_under_topk_rate_list = []
+        receiver_topk_mask_agreement_list = []
+        receiver_topk_selected_count_list = []
+        receiver_topk_keep_rate_list = []
         receiver_threshold_loss_list = []
         receiver_gate_supervision_loss_list = []
         message_recovery_loss_list = []
@@ -719,6 +736,11 @@ class R_VITAPolicy:
             attacked_edge_keep_ratio_list.append(_scalar_metric(eval_out["attacked_edge_keep_ratio"], device=self.device))
             receiver_threshold_mean_list.append(_scalar_metric(eval_out["receiver_threshold_mean"], device=self.device))
             receiver_keep_rate_list.append(_scalar_metric(eval_out["receiver_keep_rate"], device=self.device))
+            receiver_threshold_candidate_count_list.append(_scalar_metric(eval_out["receiver_threshold_candidate_count"], device=self.device))
+            receiver_threshold_under_topk_rate_list.append(_scalar_metric(eval_out["receiver_threshold_under_topk_rate"], device=self.device))
+            receiver_topk_mask_agreement_list.append(_scalar_metric(eval_out["receiver_topk_mask_agreement"], device=self.device))
+            receiver_topk_selected_count_list.append(_scalar_metric(eval_out["receiver_topk_selected_count"], device=self.device))
+            receiver_topk_keep_rate_list.append(_scalar_metric(eval_out["receiver_topk_keep_rate"], device=self.device))
             receiver_threshold_loss_list.append(_scalar_metric(eval_out["receiver_threshold_loss"], device=self.device))
             receiver_gate_supervision_loss_list.append(_scalar_metric(eval_out["receiver_gate_supervision_loss"], device=self.device))
             message_recovery_loss_list.append(_scalar_metric(eval_out["message_recovery_loss"], device=self.device))
@@ -801,6 +823,11 @@ class R_VITAPolicy:
         topk_budget_loss = torch.zeros((), device=self.device)
         receiver_threshold_mean = torch.stack(receiver_threshold_mean_list, dim=0).mean() if receiver_threshold_mean_list else torch.zeros((), device=self.device)
         receiver_keep_rate = torch.stack(receiver_keep_rate_list, dim=0).mean() if receiver_keep_rate_list else torch.zeros((), device=self.device)
+        receiver_threshold_candidate_count = torch.stack(receiver_threshold_candidate_count_list, dim=0).mean() if receiver_threshold_candidate_count_list else torch.zeros((), device=self.device)
+        receiver_threshold_under_topk_rate = torch.stack(receiver_threshold_under_topk_rate_list, dim=0).mean() if receiver_threshold_under_topk_rate_list else torch.zeros((), device=self.device)
+        receiver_topk_mask_agreement = torch.stack(receiver_topk_mask_agreement_list, dim=0).mean() if receiver_topk_mask_agreement_list else torch.zeros((), device=self.device)
+        receiver_topk_selected_count = torch.stack(receiver_topk_selected_count_list, dim=0).mean() if receiver_topk_selected_count_list else torch.zeros((), device=self.device)
+        receiver_topk_keep_rate = torch.stack(receiver_topk_keep_rate_list, dim=0).mean() if receiver_topk_keep_rate_list else torch.zeros((), device=self.device)
         receiver_threshold_loss = torch.stack(receiver_threshold_loss_list, dim=0).mean() if receiver_threshold_loss_list else torch.zeros((), device=self.device)
         receiver_gate_supervision_loss = torch.stack(receiver_gate_supervision_loss_list, dim=0).mean() if receiver_gate_supervision_loss_list else torch.zeros((), device=self.device)
         message_recovery_loss = torch.stack(message_recovery_loss_list, dim=0).mean() if message_recovery_loss_list else torch.zeros((), device=self.device)
@@ -847,6 +874,11 @@ class R_VITAPolicy:
             "topk_budget_loss": float(topk_budget_loss.item()),
             "receiver_threshold_mean": float(receiver_threshold_mean.item()),
             "receiver_keep_rate": float(receiver_keep_rate.item()),
+            "receiver_threshold_candidate_count": float(receiver_threshold_candidate_count.item()),
+            "receiver_threshold_under_topk_rate": float(receiver_threshold_under_topk_rate.item()),
+            "receiver_topk_mask_agreement": float(receiver_topk_mask_agreement.item()),
+            "receiver_topk_selected_count": float(receiver_topk_selected_count.item()),
+            "receiver_topk_keep_rate": float(receiver_topk_keep_rate.item()),
             "receiver_threshold_loss": float(receiver_threshold_loss.item()),
             "receiver_gate_supervision_loss": float(receiver_gate_supervision_loss.item()),
             "message_recovery_loss": float(message_recovery_loss.item()),

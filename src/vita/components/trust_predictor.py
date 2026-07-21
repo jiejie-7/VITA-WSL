@@ -100,10 +100,14 @@ class TrustPredictor(nn.Module):
         self,
         evidence: Dict[str, torch.Tensor],
         node_attack_posterior: torch.Tensor,
+        *,
+        condition_on_node_posterior: bool = True,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        hidden = evidence["pair_hidden"] + self.node_posterior_net(
-            node_attack_posterior.detach()
-        )
+        hidden = evidence["pair_hidden"]
+        if condition_on_node_posterior:
+            hidden = hidden + self.node_posterior_net(
+                node_attack_posterior.detach()
+            )
         logits = self.action_head(hidden)
         log_probs = F.log_softmax(logits, dim=-1)
         probs = log_probs.exp()

@@ -311,6 +311,11 @@ def get_config():
                         help="deterministic perturbation scale used to probe receiver-side trust consistency")
     parser.add_argument("--vita_comm_dropout", type=float, default=0.1)
     parser.add_argument("--vita_attn_bias_coef", type=float, default=1.0)
+    parser.add_argument(
+        "--vita_trust_attention_mode", type=str, default="legacy_coupled",
+        choices=("legacy_coupled", "decoupled_value_gate"),
+        help="whether trust shapes attention or gates values exactly once",
+    )
     parser.add_argument("--vita_trust_gate_floor", type=float, default=0.0,
                         help="Minimum soft gate value applied to trust scores (0 disables).")
     parser.add_argument("--vita_trust_malicious_gate_coef", type=float, default=1.0,
@@ -400,6 +405,8 @@ def get_config():
                         help="Maximum receiver-adaptive soft threshold.")
     parser.add_argument("--vita_receiver_threshold_temperature", type=float, default=0.15,
                         help="Temperature for receiver-adaptive soft threshold gating.")
+    parser.add_argument("--vita_receiver_threshold_topk_k", type=int, default=0,
+                        help="Keep at most K above-threshold senders; zero disables the hard cap.")
     parser.add_argument("--vita_receiver_threshold_target_keep_rate", type=float, default=0.4,
                         help="Target average keep rate for receiver-adaptive threshold regularization.")
     parser.add_argument("--vita_receiver_threshold_keep_weight", type=float, default=0.0,
@@ -408,6 +415,10 @@ def get_config():
                         help="Supervise the receiver gate with attack-aware message usability targets.")
     parser.add_argument("--vita_enable_temporal_sender_reputation", action="store_true", default=False,
                         help="Track receiver-local sender attack probability across time.")
+    parser.add_argument("--vita_sender_reputation_mode", type=str, default="legacy",
+                        choices=["legacy", "temporal", "instant", "off"],
+                        help="Sender-risk mode; legacy preserves the historical boolean behavior, while "
+                             "instant removes history but retains edge-conditioned current evidence.")
     parser.add_argument("--vita_reputation_initial_attack_prob", type=float, default=0.2,
                         help="Initial sender attack probability at episode reset.")
     parser.add_argument("--vita_reputation_stay_attacked_prob", type=float, default=0.98,
