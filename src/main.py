@@ -7,13 +7,26 @@ from src.algorithms.onpolicy_baseline import run_onpolicy_football, run_onpolicy
 from src.utils import load_config, set_seed
 
 
+def _apply_runtime_overrides(cfg: dict, *, seed: int | None) -> dict:
+    effective_cfg = dict(cfg)
+    if seed is not None:
+        effective_cfg["seed"] = int(seed)
+    return effective_cfg
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train MAPPO/VITA on supported on-policy environments.")
     parser.add_argument("--config", type=str, required=True, help="Path to YAML config.")
     parser.add_argument("--log-dir", type=str, default="logs", help="Directory for logs.")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Override the seed in the YAML config for this run.",
+    )
     args = parser.parse_args()
 
-    cfg = load_config(args.config)
+    cfg = _apply_runtime_overrides(load_config(args.config), seed=args.seed)
     seed = int(cfg.get("seed", 42))
     set_seed(seed)
 

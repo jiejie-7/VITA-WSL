@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
+import yaml
+
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
@@ -581,7 +583,13 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
     return args
 
 
-def _write_run_snapshot(run_dir: Path, config_path: Path, args: list[str]) -> None:
+def _write_run_snapshot(
+    run_dir: Path,
+    config_path: Path,
+    args: list[str],
+    *,
+    effective_config: Dict[str, Any] | None = None,
+) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
@@ -589,7 +597,11 @@ def _write_run_snapshot(run_dir: Path, config_path: Path, args: list[str]) -> No
     if config_dst.exists():
         config_dst = run_dir / f"config_{timestamp}.yaml"
     try:
-        shutil.copy2(config_path, config_dst)
+        if effective_config is None:
+            shutil.copy2(config_path, config_dst)
+        else:
+            with config_dst.open("w", encoding="utf-8") as f:
+                yaml.safe_dump(effective_config, f, sort_keys=False)
     except FileNotFoundError:
         config_dst = None
 
@@ -673,7 +685,7 @@ def run_onpolicy_smac(cfg: Dict[str, Any], *, config_path: Path, run_dir: Path) 
 
     args = build_onpolicy_smac_args(cfg, config_path=config_path)
 
-    _write_run_snapshot(run_dir, config_path, args)
+    _write_run_snapshot(run_dir, config_path, args, effective_config=cfg)
 
     from onpolicy.scripts.train import train_smac
 
@@ -714,7 +726,7 @@ def run_onpolicy_football(cfg: Dict[str, Any], *, config_path: Path, run_dir: Pa
 
     args = build_onpolicy_football_args(cfg, config_path=config_path)
 
-    _write_run_snapshot(run_dir, config_path, args)
+    _write_run_snapshot(run_dir, config_path, args, effective_config=cfg)
 
     from onpolicy.scripts.train import train_football
 
