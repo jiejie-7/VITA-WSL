@@ -29,6 +29,10 @@ Thumbs.db
 runs/
 figures/
 wandb/
+tmp_plots/
+
+# Local plotting helpers; existing tracked tools remain tracked.
+/tools/plot_*.py
 
 # TensorBoard / logs
 logs/
@@ -53,6 +57,7 @@ summary.json
 /CommFormer/
 /MAIC/
 /TGCNet/
+/T2MAC/
 /external/on-policy.backup/
 
 # StarCraft / temp
