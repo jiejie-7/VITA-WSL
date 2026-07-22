@@ -45,6 +45,13 @@ class TrustConditionedMessageRecoveryTest(unittest.TestCase):
         self.assertGreater(
             out["recovery_quality_target"][0, 0, 0].item(), 0.99
         )
+        self.assertTrue(
+            torch.allclose(
+                out["routing_useful_target"] + out["routing_harmful_target"],
+                sender_mask,
+            )
+        )
+        self.assertLess(out["routing_harmful_target"][0, 0, 0].item(), 0.01)
         self.assertEqual(out["recovery_loss"].item(), 0.0)
 
 

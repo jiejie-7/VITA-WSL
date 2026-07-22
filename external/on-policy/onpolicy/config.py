@@ -413,6 +413,16 @@ def get_config():
                         help="Auxiliary weight for receiver-adaptive threshold keep-rate regularization.")
     parser.add_argument("--vita_receiver_threshold_supervision_weight", type=float, default=0.0,
                         help="Supervise the receiver gate with attack-aware message usability targets.")
+    parser.add_argument("--vita_enable_risk_constrained_routing", action="store_true", default=False,
+                        help="Constrain useful-message retention and harmful-message leakage.")
+    parser.add_argument("--vita_routing_useful_keep_target", type=float, default=0.95,
+                        help="Minimum quality-weighted useful-message keep ratio.")
+    parser.add_argument("--vita_routing_harmful_leak_budget", type=float, default=0.05,
+                        help="Maximum quality-weighted harmful-message leakage ratio.")
+    parser.add_argument("--vita_routing_useful_constraint_weight", type=float, default=0.1,
+                        help="Penalty weight for violating the useful-message keep target.")
+    parser.add_argument("--vita_routing_harmful_constraint_weight", type=float, default=0.1,
+                        help="Penalty weight for violating the harmful-message leakage budget.")
     parser.add_argument("--vita_enable_recovery_aware_gate", action="store_true", default=False,
                         help="Use separate receiver-adaptive thresholds for clean and recovered links.")
     parser.add_argument("--vita_receiver_recovery_threshold_min", type=float, default=0.45,

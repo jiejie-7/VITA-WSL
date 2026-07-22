@@ -177,6 +177,21 @@ class R_VITAPolicy:
             receiver_threshold_supervision_weight=float(
                 getattr(args, "vita_receiver_threshold_supervision_weight", 0.0)
             ),
+            enable_risk_constrained_routing=bool(
+                getattr(args, "vita_enable_risk_constrained_routing", False)
+            ),
+            routing_useful_keep_target=float(
+                getattr(args, "vita_routing_useful_keep_target", 0.95)
+            ),
+            routing_harmful_leak_budget=float(
+                getattr(args, "vita_routing_harmful_leak_budget", 0.05)
+            ),
+            routing_useful_constraint_weight=float(
+                getattr(args, "vita_routing_useful_constraint_weight", 0.1)
+            ),
+            routing_harmful_constraint_weight=float(
+                getattr(args, "vita_routing_harmful_constraint_weight", 0.1)
+            ),
             enable_recovery_aware_gate=bool(
                 getattr(args, "vita_enable_recovery_aware_gate", False)
             ),
@@ -561,6 +576,11 @@ class R_VITAPolicy:
                 "good_recovery_keep_ratio": float(eval_out["good_recovery_keep_ratio"].item()),
                 "bad_recovery_keep_ratio": float(eval_out["bad_recovery_keep_ratio"].item()),
                 "quality_weighted_harmful_keep_ratio": float(eval_out["quality_weighted_harmful_keep_ratio"].item()),
+                "routing_constraint_loss": float(eval_out["routing_constraint_loss"].item()),
+                "useful_message_keep_ratio": float(eval_out["useful_message_keep_ratio"].item()),
+                "harmful_message_leakage_ratio": float(eval_out["harmful_message_leakage_ratio"].item()),
+                "useful_keep_violation": float(eval_out["useful_keep_violation"].item()),
+                "harmful_leak_violation": float(eval_out["harmful_leak_violation"].item()),
                 "attacked_node_keep_ratio": float(eval_out["attacked_node_keep_ratio"].item()),
                 "attacked_edge_keep_ratio": float(eval_out["attacked_edge_keep_ratio"].item()),
                 "receiver_threshold_mean": float(eval_out["receiver_threshold_mean"].item()),
@@ -668,6 +688,11 @@ class R_VITAPolicy:
         good_recovery_keep_ratio_list = []
         bad_recovery_keep_ratio_list = []
         quality_weighted_harmful_keep_ratio_list = []
+        routing_constraint_loss_list = []
+        useful_message_keep_ratio_list = []
+        harmful_message_leakage_ratio_list = []
+        useful_keep_violation_list = []
+        harmful_leak_violation_list = []
         attacked_node_keep_ratio_list = []
         attacked_edge_keep_ratio_list = []
         receiver_threshold_mean_list = []
@@ -770,6 +795,11 @@ class R_VITAPolicy:
             good_recovery_keep_ratio_list.append(_scalar_metric(eval_out["good_recovery_keep_ratio"], device=self.device))
             bad_recovery_keep_ratio_list.append(_scalar_metric(eval_out["bad_recovery_keep_ratio"], device=self.device))
             quality_weighted_harmful_keep_ratio_list.append(_scalar_metric(eval_out["quality_weighted_harmful_keep_ratio"], device=self.device))
+            routing_constraint_loss_list.append(_scalar_metric(eval_out["routing_constraint_loss"], device=self.device))
+            useful_message_keep_ratio_list.append(_scalar_metric(eval_out["useful_message_keep_ratio"], device=self.device))
+            harmful_message_leakage_ratio_list.append(_scalar_metric(eval_out["harmful_message_leakage_ratio"], device=self.device))
+            useful_keep_violation_list.append(_scalar_metric(eval_out["useful_keep_violation"], device=self.device))
+            harmful_leak_violation_list.append(_scalar_metric(eval_out["harmful_leak_violation"], device=self.device))
             attacked_node_keep_ratio_list.append(_scalar_metric(eval_out["attacked_node_keep_ratio"], device=self.device))
             attacked_edge_keep_ratio_list.append(_scalar_metric(eval_out["attacked_edge_keep_ratio"], device=self.device))
             receiver_threshold_mean_list.append(_scalar_metric(eval_out["receiver_threshold_mean"], device=self.device))
@@ -852,6 +882,11 @@ class R_VITAPolicy:
         good_recovery_keep_ratio = torch.stack(good_recovery_keep_ratio_list, dim=0).mean() if good_recovery_keep_ratio_list else torch.zeros((), device=self.device)
         bad_recovery_keep_ratio = torch.stack(bad_recovery_keep_ratio_list, dim=0).mean() if bad_recovery_keep_ratio_list else torch.zeros((), device=self.device)
         quality_weighted_harmful_keep_ratio = torch.stack(quality_weighted_harmful_keep_ratio_list, dim=0).mean() if quality_weighted_harmful_keep_ratio_list else torch.zeros((), device=self.device)
+        routing_constraint_loss = torch.stack(routing_constraint_loss_list, dim=0).mean() if routing_constraint_loss_list else torch.zeros((), device=self.device)
+        useful_message_keep_ratio = torch.stack(useful_message_keep_ratio_list, dim=0).mean() if useful_message_keep_ratio_list else torch.zeros((), device=self.device)
+        harmful_message_leakage_ratio = torch.stack(harmful_message_leakage_ratio_list, dim=0).mean() if harmful_message_leakage_ratio_list else torch.zeros((), device=self.device)
+        useful_keep_violation = torch.stack(useful_keep_violation_list, dim=0).mean() if useful_keep_violation_list else torch.zeros((), device=self.device)
+        harmful_leak_violation = torch.stack(harmful_leak_violation_list, dim=0).mean() if harmful_leak_violation_list else torch.zeros((), device=self.device)
         kept_utility_target_mean = torch.zeros((), device=self.device)
         dropped_utility_target_mean = torch.zeros((), device=self.device)
         useful_keep_ratio = torch.zeros((), device=self.device)
@@ -976,6 +1011,11 @@ class R_VITAPolicy:
             "good_recovery_keep_ratio": float(good_recovery_keep_ratio.item()),
             "bad_recovery_keep_ratio": float(bad_recovery_keep_ratio.item()),
             "quality_weighted_harmful_keep_ratio": float(quality_weighted_harmful_keep_ratio.item()),
+            "routing_constraint_loss": float(routing_constraint_loss.item()),
+            "useful_message_keep_ratio": float(useful_message_keep_ratio.item()),
+            "harmful_message_leakage_ratio": float(harmful_message_leakage_ratio.item()),
+            "useful_keep_violation": float(useful_keep_violation.item()),
+            "harmful_leak_violation": float(harmful_leak_violation.item()),
             "kept_utility_target_mean": float(kept_utility_target_mean.item()),
             "dropped_utility_target_mean": float(dropped_utility_target_mean.item()),
             "useful_keep_ratio": float(useful_keep_ratio.item()),

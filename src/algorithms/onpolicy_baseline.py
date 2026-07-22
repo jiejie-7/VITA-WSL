@@ -263,6 +263,12 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
         args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
         args += ["--vita_receiver_threshold_supervision_weight", str(_as_float(model_cfg.get("receiver_threshold_supervision_weight", 0.0), name="model.receiver_threshold_supervision_weight"))]
+        if bool(model_cfg.get("enable_risk_constrained_routing", False)):
+            _flag_store_true(args, "vita_enable_risk_constrained_routing", True)
+        args += ["--vita_routing_useful_keep_target", str(_as_float(model_cfg.get("routing_useful_keep_target", 0.95), name="model.routing_useful_keep_target"))]
+        args += ["--vita_routing_harmful_leak_budget", str(_as_float(model_cfg.get("routing_harmful_leak_budget", 0.05), name="model.routing_harmful_leak_budget"))]
+        args += ["--vita_routing_useful_constraint_weight", str(_as_float(model_cfg.get("routing_useful_constraint_weight", 0.1), name="model.routing_useful_constraint_weight"))]
+        args += ["--vita_routing_harmful_constraint_weight", str(_as_float(model_cfg.get("routing_harmful_constraint_weight", 0.1), name="model.routing_harmful_constraint_weight"))]
         if bool(model_cfg.get("enable_recovery_aware_gate", False)):
             _flag_store_true(args, "vita_enable_recovery_aware_gate", True)
         args += ["--vita_receiver_recovery_threshold_min", str(_as_float(model_cfg.get("receiver_recovery_threshold_min", 0.45), name="model.receiver_recovery_threshold_min"))]
@@ -525,6 +531,12 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
         args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
         args += ["--vita_receiver_threshold_supervision_weight", str(_as_float(model_cfg.get("receiver_threshold_supervision_weight", 0.0), name="model.receiver_threshold_supervision_weight"))]
+        if bool(model_cfg.get("enable_risk_constrained_routing", False)):
+            _flag_store_true(args, "vita_enable_risk_constrained_routing", True)
+        args += ["--vita_routing_useful_keep_target", str(_as_float(model_cfg.get("routing_useful_keep_target", 0.95), name="model.routing_useful_keep_target"))]
+        args += ["--vita_routing_harmful_leak_budget", str(_as_float(model_cfg.get("routing_harmful_leak_budget", 0.05), name="model.routing_harmful_leak_budget"))]
+        args += ["--vita_routing_useful_constraint_weight", str(_as_float(model_cfg.get("routing_useful_constraint_weight", 0.1), name="model.routing_useful_constraint_weight"))]
+        args += ["--vita_routing_harmful_constraint_weight", str(_as_float(model_cfg.get("routing_harmful_constraint_weight", 0.1), name="model.routing_harmful_constraint_weight"))]
         if bool(model_cfg.get("enable_recovery_aware_gate", False)):
             _flag_store_true(args, "vita_enable_recovery_aware_gate", True)
         args += ["--vita_receiver_recovery_threshold_min", str(_as_float(model_cfg.get("receiver_recovery_threshold_min", 0.45), name="model.receiver_recovery_threshold_min"))]

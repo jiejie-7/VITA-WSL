@@ -297,6 +297,11 @@ class R_VITA:
             "good_recovery_keep_ratio": 0.0,
             "bad_recovery_keep_ratio": 0.0,
             "quality_weighted_harmful_keep_ratio": 0.0,
+            "routing_constraint_loss": 0.0,
+            "useful_message_keep_ratio": 0.0,
+            "harmful_message_leakage_ratio": 0.0,
+            "useful_keep_violation": 0.0,
+            "harmful_leak_violation": 0.0,
             "kept_utility_target_mean": 0.0,
             "dropped_utility_target_mean": 0.0,
             "useful_keep_ratio": 0.0,
@@ -419,6 +424,11 @@ class R_VITA:
                 train_info["good_recovery_keep_ratio"] += float(debug.get("good_recovery_keep_ratio", 0.0))
                 train_info["bad_recovery_keep_ratio"] += float(debug.get("bad_recovery_keep_ratio", 0.0))
                 train_info["quality_weighted_harmful_keep_ratio"] += float(debug.get("quality_weighted_harmful_keep_ratio", 0.0))
+                train_info["routing_constraint_loss"] += float(debug.get("routing_constraint_loss", 0.0))
+                train_info["useful_message_keep_ratio"] += float(debug.get("useful_message_keep_ratio", 0.0))
+                train_info["harmful_message_leakage_ratio"] += float(debug.get("harmful_message_leakage_ratio", 0.0))
+                train_info["useful_keep_violation"] += float(debug.get("useful_keep_violation", 0.0))
+                train_info["harmful_leak_violation"] += float(debug.get("harmful_leak_violation", 0.0))
                 train_info["kept_utility_target_mean"] += float(debug.get("kept_utility_target_mean", 0.0))
                 train_info["dropped_utility_target_mean"] += float(debug.get("dropped_utility_target_mean", 0.0))
                 train_info["useful_keep_ratio"] += float(debug.get("useful_keep_ratio", 0.0))

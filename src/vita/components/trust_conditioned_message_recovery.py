@@ -72,15 +72,25 @@ class TrustConditionedMessageRecovery(nn.Module):
 
         zero = received_messages.new_zeros(())
         if (not self.enable) or received_messages.size(1) == 0:
+            edge_usability = (1.0 - edge_issue).clamp(0.0, 1.0)
+            gate_target = (
+                (1.0 - node_prob) * edge_usability * sender_mask
+            ).clamp(0.0, 1.0)
+            routing_useful_target = gate_target.detach()
+            routing_harmful_target = (
+                (1.0 - routing_useful_target) * sender_mask
+            ).detach()
             return {
                 "candidate_messages": received_messages,
                 "candidate_mask": received_mask,
                 "repaired_messages": received_messages,
                 "repair_confidence": torch.zeros_like(edge_issue),
                 "repair_alpha": torch.zeros_like(edge_issue),
-                "edge_usability": (1.0 - edge_issue).clamp(0.0, 1.0),
-                "gate_target": ((1.0 - node_prob) * (1.0 - edge_issue)).clamp(0.0, 1.0),
+                "edge_usability": edge_usability,
+                "gate_target": gate_target,
                 "edge_issue": edge_issue,
+                "routing_useful_target": routing_useful_target,
+                "routing_harmful_target": routing_harmful_target,
                 "recovery_quality_target": torch.zeros_like(edge_issue),
                 "recovery_per_edge_error": torch.zeros_like(edge_issue),
                 "recovery_diagnostic_mask": torch.zeros_like(edge_issue),
@@ -191,6 +201,10 @@ class TrustConditionedMessageRecovery(nn.Module):
                     + self.confidence_weight * confidence_raw
                 )
 
+        routing_useful_target = (gate_target * sender_mask).clamp(0.0, 1.0).detach()
+        routing_harmful_target = (
+            (1.0 - routing_useful_target) * sender_mask
+        ).detach()
         valid_count = sender_mask.sum().clamp_min(1.0)
         drop_mask = availability_issue * sender_mask
         return {
@@ -202,6 +216,8 @@ class TrustConditionedMessageRecovery(nn.Module):
             "edge_usability": edge_usability,
             "gate_target": gate_target,
             "edge_issue": edge_issue,
+            "routing_useful_target": routing_useful_target,
+            "routing_harmful_target": routing_harmful_target,
             "recovery_quality_target": recovery_quality_target.detach(),
             "recovery_per_edge_error": recovery_per_edge_error,
             "recovery_diagnostic_mask": recovery_diagnostic_mask.detach(),

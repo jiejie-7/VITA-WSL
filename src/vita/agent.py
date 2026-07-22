@@ -101,6 +101,11 @@ class VITAAgentConfig:
     receiver_threshold_target_keep_rate: float = 0.4
     receiver_threshold_keep_weight: float = 0.0
     receiver_threshold_supervision_weight: float = 0.0
+    enable_risk_constrained_routing: bool = False
+    routing_useful_keep_target: float = 0.95
+    routing_harmful_leak_budget: float = 0.05
+    routing_useful_constraint_weight: float = 0.1
+    routing_harmful_constraint_weight: float = 0.1
     enable_recovery_aware_gate: bool = False
     receiver_recovery_threshold_min: float = 0.45
     receiver_recovery_threshold_max: float = 0.85
@@ -128,6 +133,25 @@ class VITAAgent(torch.nn.Module):
         if cfg.enable_recovery_aware_gate and not cfg.enable_message_recovery:
             raise ValueError(
                 "Recovery-aware gating requires message recovery to be enabled."
+            )
+        if cfg.enable_risk_constrained_routing and not cfg.enable_receiver_threshold:
+            raise ValueError(
+                "Risk-constrained routing requires receiver-adaptive threshold routing."
+            )
+        if cfg.enable_risk_constrained_routing and not cfg.enable_message_recovery:
+            raise ValueError(
+                "Risk-constrained routing requires message recovery to be enabled."
+            )
+        if (
+            cfg.enable_risk_constrained_routing
+            and cfg.receiver_threshold_supervision_weight > 0.0
+        ):
+            raise ValueError(
+                "Risk-constrained routing replaces receiver gate BCE supervision."
+            )
+        if cfg.enable_risk_constrained_routing and cfg.enable_recovery_aware_gate:
+            raise ValueError(
+                "Risk-constrained routing uses the canonical single-threshold gate."
             )
         self.actor_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
         self.critic_encoder = FeatureEncoder(cfg.state_dim, cfg.hidden_dim)
@@ -391,6 +415,49 @@ class VITAAgent(torch.nn.Module):
                 metrics["useless_keep_ratio"] = keep[useless_mask].mean()
 
         return metrics
+
+    def _risk_constrained_routing_stats(
+        self,
+        gate_weights: torch.Tensor,
+        useful_targets: torch.Tensor,
+        harmful_targets: torch.Tensor,
+        valid_mask: torch.Tensor,
+        *,
+        useful_keep_target: float,
+        harmful_leak_budget: float,
+    ) -> Dict[str, torch.Tensor]:
+        gate = gate_weights.squeeze(-1).clamp(0.0, 1.0)
+        useful = useful_targets.squeeze(-1).detach().clamp(0.0, 1.0)
+        harmful = harmful_targets.squeeze(-1).detach().clamp(0.0, 1.0)
+        valid = valid_mask.squeeze(-1).to(gate.dtype)
+
+        useful_weight = useful * valid
+        harmful_weight = harmful * valid
+        useful_mass = useful_weight.sum()
+        harmful_mass = harmful_weight.sum()
+        useful_active = (useful_mass > 1e-6).to(gate.dtype)
+        harmful_active = (harmful_mass > 1e-6).to(gate.dtype)
+
+        useful_keep = (
+            (gate * useful_weight).sum() / useful_mass.clamp_min(1e-6)
+        ) * useful_active
+        harmful_leak = (
+            (gate * harmful_weight).sum() / harmful_mass.clamp_min(1e-6)
+        ) * harmful_active
+        useful_target = gate.new_tensor(
+            max(0.0, min(1.0, useful_keep_target))
+        )
+        harmful_budget = gate.new_tensor(
+            max(0.0, min(1.0, harmful_leak_budget))
+        )
+        useful_violation = F.relu(useful_target - useful_keep) * useful_active
+        harmful_violation = F.relu(harmful_leak - harmful_budget) * harmful_active
+        return {
+            "useful_message_keep_ratio": useful_keep,
+            "harmful_message_leakage_ratio": harmful_leak,
+            "useful_keep_violation": useful_violation,
+            "harmful_leak_violation": harmful_violation,
+        }
 
     def _encode_neighbors(self, neighbor_seq: torch.Tensor) -> torch.Tensor:
         bsz, k, t, dim = neighbor_seq.shape
@@ -1156,6 +1223,11 @@ class VITAAgent(torch.nn.Module):
                 "good_recovery_keep_ratio": zero,
                 "bad_recovery_keep_ratio": zero,
                 "quality_weighted_harmful_keep_ratio": zero,
+                "routing_constraint_loss": zero,
+                "useful_message_keep_ratio": zero,
+                "harmful_message_leakage_ratio": zero,
+                "useful_keep_violation": zero,
+                "harmful_leak_violation": zero,
                 "dynamic_k_mean": zero,
                 "dynamic_budget_mean": zero,
                 "topk_budget_loss": zero,
@@ -1352,6 +1424,11 @@ class VITAAgent(torch.nn.Module):
         receiver_topk_keep_rate = self._zero_scalar(self_feat)
         receiver_threshold_loss = self._zero_scalar(self_feat)
         receiver_gate_supervision_loss = self._zero_scalar(self_feat)
+        routing_constraint_loss = self._zero_scalar(self_feat)
+        useful_message_keep_ratio = self._zero_scalar(self_feat)
+        harmful_message_leakage_ratio = self._zero_scalar(self_feat)
+        useful_keep_violation = self._zero_scalar(self_feat)
+        harmful_leak_violation = self._zero_scalar(self_feat)
         if receiver_self_conf is None:
             receiver_self_conf = torch.ones(
                 self_feat.size(0),
@@ -1385,6 +1462,38 @@ class VITAAgent(torch.nn.Module):
                 (1.0 - trust_strength) * communication_mask
                 + trust_strength * threshold_gate
             ).clamp(0.0, 1.0)
+            if bool(getattr(self.cfg, "enable_risk_constrained_routing", False)):
+                routing_stats = self._risk_constrained_routing_stats(
+                    gate_scores,
+                    recovery_out["routing_useful_target"],
+                    recovery_out["routing_harmful_target"],
+                    sender_mask,
+                    useful_keep_target=float(
+                        getattr(self.cfg, "routing_useful_keep_target", 0.95)
+                    ),
+                    harmful_leak_budget=float(
+                        getattr(self.cfg, "routing_harmful_leak_budget", 0.05)
+                    ),
+                )
+                useful_message_keep_ratio = routing_stats[
+                    "useful_message_keep_ratio"
+                ]
+                harmful_message_leakage_ratio = routing_stats[
+                    "harmful_message_leakage_ratio"
+                ]
+                useful_keep_violation = routing_stats["useful_keep_violation"]
+                harmful_leak_violation = routing_stats["harmful_leak_violation"]
+                if training:
+                    useful_weight = float(
+                        max(0.0, getattr(self.cfg, "routing_useful_constraint_weight", 0.1))
+                    )
+                    harmful_weight = float(
+                        max(0.0, getattr(self.cfg, "routing_harmful_constraint_weight", 0.1))
+                    )
+                    routing_constraint_loss = trust_strength * (
+                        useful_weight * useful_keep_violation.pow(2)
+                        + harmful_weight * harmful_leak_violation.pow(2)
+                    )
             dynamic_k_mean = self._zero_scalar(self_feat)
             dynamic_budget_mean = self._zero_scalar(self_feat)
             receiver_threshold_mean = threshold_out["threshold"].mean()
@@ -1411,7 +1520,11 @@ class VITAAgent(torch.nn.Module):
             supervision_weight = float(
                 max(0.0, getattr(self.cfg, "receiver_threshold_supervision_weight", 0.0))
             )
-            if training and supervision_weight > 0.0:
+            if (
+                training
+                and supervision_weight > 0.0
+                and not bool(getattr(self.cfg, "enable_risk_constrained_routing", False))
+            ):
                 gate_prob = threshold_out["soft_gate"].clamp(1e-5, 1.0 - 1e-5)
                 gate_target = recovery_out["gate_target"].detach().clamp(0.0, 1.0)
                 gate_bce = F.binary_cross_entropy(
@@ -1529,6 +1642,7 @@ class VITAAgent(torch.nn.Module):
                 + topk_budget_loss
                 + receiver_threshold_loss
                 + receiver_gate_supervision_loss
+                + routing_constraint_loss
                 + recovery_out["recovery_loss"]
             )
 
@@ -1604,6 +1718,11 @@ class VITAAgent(torch.nn.Module):
         receiver_keep_rate_metric = receiver_keep_rate
         receiver_threshold_loss_metric = receiver_threshold_loss
         receiver_gate_supervision_loss_metric = receiver_gate_supervision_loss
+        routing_constraint_loss_metric = routing_constraint_loss
+        useful_message_keep_ratio_metric = useful_message_keep_ratio
+        harmful_message_leakage_ratio_metric = harmful_message_leakage_ratio
+        useful_keep_violation_metric = useful_keep_violation
+        harmful_leak_violation_metric = harmful_leak_violation
         received_denom = attacked_recv_mask.sum().clamp_min(1.0)
         node_evidence_abs_mean = (
             bounded_node_evidence.abs() * attacked_recv_mask
@@ -1845,6 +1964,11 @@ class VITAAgent(torch.nn.Module):
             "good_recovery_keep_ratio": good_recovery_keep_ratio,
             "bad_recovery_keep_ratio": bad_recovery_keep_ratio,
             "quality_weighted_harmful_keep_ratio": quality_weighted_harmful_keep_ratio,
+            "routing_constraint_loss": routing_constraint_loss_metric,
+            "useful_message_keep_ratio": useful_message_keep_ratio_metric,
+            "harmful_message_leakage_ratio": harmful_message_leakage_ratio_metric,
+            "useful_keep_violation": useful_keep_violation_metric,
+            "harmful_leak_violation": harmful_leak_violation_metric,
             "dynamic_k_mean": dynamic_k_mean,
             "dynamic_budget_mean": dynamic_budget_mean,
             "topk_budget_loss": topk_budget_loss,
