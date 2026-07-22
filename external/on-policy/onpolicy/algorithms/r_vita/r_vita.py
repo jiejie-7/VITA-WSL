@@ -291,6 +291,12 @@ class R_VITA:
             "dropped_malicious_ratio": 0.0,
             "malicious_keep_ratio": 0.0,
             "clean_keep_ratio": 0.0,
+            "clean_message_keep_ratio": 0.0,
+            "attacked_node_message_leakage_ratio": 0.0,
+            "recoverable_link_keep_ratio": 0.0,
+            "good_recovery_keep_ratio": 0.0,
+            "bad_recovery_keep_ratio": 0.0,
+            "quality_weighted_harmful_keep_ratio": 0.0,
             "kept_utility_target_mean": 0.0,
             "dropped_utility_target_mean": 0.0,
             "useful_keep_ratio": 0.0,
@@ -309,7 +315,11 @@ class R_VITA:
             "dynamic_budget_mean": 0.0,
             "topk_budget_loss": 0.0,
             "receiver_threshold_mean": 0.0,
+            "receiver_clean_threshold_mean": 0.0,
+            "receiver_recovery_threshold_mean": 0.0,
             "receiver_keep_rate": 0.0,
+            "receiver_clean_keep_rate": 0.0,
+            "receiver_recovery_keep_rate": 0.0,
             "receiver_threshold_candidate_count": 0.0,
             "receiver_threshold_under_topk_rate": 0.0,
             "receiver_topk_mask_agreement": 0.0,
@@ -403,6 +413,12 @@ class R_VITA:
                 train_info["dropped_malicious_ratio"] += float(debug.get("dropped_malicious_ratio", 0.0))
                 train_info["malicious_keep_ratio"] += float(debug.get("malicious_keep_ratio", 0.0))
                 train_info["clean_keep_ratio"] += float(debug.get("clean_keep_ratio", 0.0))
+                train_info["clean_message_keep_ratio"] += float(debug.get("clean_message_keep_ratio", 0.0))
+                train_info["attacked_node_message_leakage_ratio"] += float(debug.get("attacked_node_message_leakage_ratio", 0.0))
+                train_info["recoverable_link_keep_ratio"] += float(debug.get("recoverable_link_keep_ratio", 0.0))
+                train_info["good_recovery_keep_ratio"] += float(debug.get("good_recovery_keep_ratio", 0.0))
+                train_info["bad_recovery_keep_ratio"] += float(debug.get("bad_recovery_keep_ratio", 0.0))
+                train_info["quality_weighted_harmful_keep_ratio"] += float(debug.get("quality_weighted_harmful_keep_ratio", 0.0))
                 train_info["kept_utility_target_mean"] += float(debug.get("kept_utility_target_mean", 0.0))
                 train_info["dropped_utility_target_mean"] += float(debug.get("dropped_utility_target_mean", 0.0))
                 train_info["useful_keep_ratio"] += float(debug.get("useful_keep_ratio", 0.0))
@@ -421,7 +437,11 @@ class R_VITA:
                 train_info["dynamic_budget_mean"] += float(debug.get("dynamic_budget_mean", 0.0))
                 train_info["topk_budget_loss"] += float(debug.get("topk_budget_loss", 0.0))
                 train_info["receiver_threshold_mean"] += float(debug.get("receiver_threshold_mean", 0.0))
+                train_info["receiver_clean_threshold_mean"] += float(debug.get("receiver_clean_threshold_mean", 0.0))
+                train_info["receiver_recovery_threshold_mean"] += float(debug.get("receiver_recovery_threshold_mean", 0.0))
                 train_info["receiver_keep_rate"] += float(debug.get("receiver_keep_rate", 0.0))
+                train_info["receiver_clean_keep_rate"] += float(debug.get("receiver_clean_keep_rate", 0.0))
+                train_info["receiver_recovery_keep_rate"] += float(debug.get("receiver_recovery_keep_rate", 0.0))
                 train_info["receiver_threshold_candidate_count"] += float(debug.get("receiver_threshold_candidate_count", 0.0))
                 train_info["receiver_threshold_under_topk_rate"] += float(debug.get("receiver_threshold_under_topk_rate", 0.0))
                 train_info["receiver_topk_mask_agreement"] += float(debug.get("receiver_topk_mask_agreement", 0.0))

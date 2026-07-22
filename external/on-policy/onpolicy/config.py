@@ -413,6 +413,12 @@ def get_config():
                         help="Auxiliary weight for receiver-adaptive threshold keep-rate regularization.")
     parser.add_argument("--vita_receiver_threshold_supervision_weight", type=float, default=0.0,
                         help="Supervise the receiver gate with attack-aware message usability targets.")
+    parser.add_argument("--vita_enable_recovery_aware_gate", action="store_true", default=False,
+                        help="Use separate receiver-adaptive thresholds for clean and recovered links.")
+    parser.add_argument("--vita_receiver_recovery_threshold_min", type=float, default=0.45,
+                        help="Minimum threshold for recovered-message routing.")
+    parser.add_argument("--vita_receiver_recovery_threshold_max", type=float, default=0.85,
+                        help="Maximum threshold for recovered-message routing.")
     parser.add_argument("--vita_enable_temporal_sender_reputation", action="store_true", default=False,
                         help="Track receiver-local sender attack probability across time.")
     parser.add_argument("--vita_sender_reputation_mode", type=str, default="legacy",
@@ -441,6 +447,8 @@ def get_config():
                         help="Calibration loss weight for message recovery confidence.")
     parser.add_argument("--vita_message_recovery_confidence_temperature", type=float, default=0.5,
                         help="Temperature mapping reconstruction error to confidence target.")
+    parser.add_argument("--vita_message_recovery_good_quality_threshold", type=float, default=0.8,
+                        help="Quality threshold used only to split good/bad recovery diagnostics.")
 
     # VITA schedule (in 'updates', i.e., PPO updates/episodes in on-policy terms).
     parser.add_argument("--vita_trust_warmup_updates", type=int, default=0)

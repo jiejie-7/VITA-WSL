@@ -263,6 +263,10 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
         args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
         args += ["--vita_receiver_threshold_supervision_weight", str(_as_float(model_cfg.get("receiver_threshold_supervision_weight", 0.0), name="model.receiver_threshold_supervision_weight"))]
+        if bool(model_cfg.get("enable_recovery_aware_gate", False)):
+            _flag_store_true(args, "vita_enable_recovery_aware_gate", True)
+        args += ["--vita_receiver_recovery_threshold_min", str(_as_float(model_cfg.get("receiver_recovery_threshold_min", 0.45), name="model.receiver_recovery_threshold_min"))]
+        args += ["--vita_receiver_recovery_threshold_max", str(_as_float(model_cfg.get("receiver_recovery_threshold_max", 0.85), name="model.receiver_recovery_threshold_max"))]
         args += ["--vita_sender_reputation_mode", _sender_reputation_mode(model_cfg)]
         if bool(model_cfg.get("enable_temporal_sender_reputation", False)):
             _flag_store_true(args, "vita_enable_temporal_sender_reputation", True)
@@ -278,6 +282,7 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_message_recovery_loss_weight", str(_as_float(model_cfg.get("message_recovery_loss_weight", 0.0), name="model.message_recovery_loss_weight"))]
         args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
         args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]
+        args += ["--vita_message_recovery_good_quality_threshold", str(_as_float(model_cfg.get("message_recovery_good_quality_threshold", 0.8), name="model.message_recovery_good_quality_threshold"))]
         _append_vita_belief_router_args(args, model_cfg)
 
         trust_warmup = _as_int(train_cfg.get("trust_warmup_updates", 0), name="train.trust_warmup_updates")
@@ -520,6 +525,10 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_receiver_threshold_target_keep_rate", str(_as_float(model_cfg.get("receiver_threshold_target_keep_rate", 0.4), name="model.receiver_threshold_target_keep_rate"))]
         args += ["--vita_receiver_threshold_keep_weight", str(_as_float(model_cfg.get("receiver_threshold_keep_weight", 0.0), name="model.receiver_threshold_keep_weight"))]
         args += ["--vita_receiver_threshold_supervision_weight", str(_as_float(model_cfg.get("receiver_threshold_supervision_weight", 0.0), name="model.receiver_threshold_supervision_weight"))]
+        if bool(model_cfg.get("enable_recovery_aware_gate", False)):
+            _flag_store_true(args, "vita_enable_recovery_aware_gate", True)
+        args += ["--vita_receiver_recovery_threshold_min", str(_as_float(model_cfg.get("receiver_recovery_threshold_min", 0.45), name="model.receiver_recovery_threshold_min"))]
+        args += ["--vita_receiver_recovery_threshold_max", str(_as_float(model_cfg.get("receiver_recovery_threshold_max", 0.85), name="model.receiver_recovery_threshold_max"))]
         args += ["--vita_sender_reputation_mode", _sender_reputation_mode(model_cfg)]
         if bool(model_cfg.get("enable_temporal_sender_reputation", False)):
             _flag_store_true(args, "vita_enable_temporal_sender_reputation", True)
@@ -535,6 +544,7 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_message_recovery_loss_weight", str(_as_float(model_cfg.get("message_recovery_loss_weight", 0.0), name="model.message_recovery_loss_weight"))]
         args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
         args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]
+        args += ["--vita_message_recovery_good_quality_threshold", str(_as_float(model_cfg.get("message_recovery_good_quality_threshold", 0.8), name="model.message_recovery_good_quality_threshold"))]
         _append_vita_belief_router_args(args, model_cfg)
 
         trust_warmup = _as_int(train_cfg.get("trust_warmup_updates", 0), name="train.trust_warmup_updates")

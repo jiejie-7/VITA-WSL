@@ -177,6 +177,15 @@ class R_VITAPolicy:
             receiver_threshold_supervision_weight=float(
                 getattr(args, "vita_receiver_threshold_supervision_weight", 0.0)
             ),
+            enable_recovery_aware_gate=bool(
+                getattr(args, "vita_enable_recovery_aware_gate", False)
+            ),
+            receiver_recovery_threshold_min=float(
+                getattr(args, "vita_receiver_recovery_threshold_min", 0.45)
+            ),
+            receiver_recovery_threshold_max=float(
+                getattr(args, "vita_receiver_recovery_threshold_max", 0.85)
+            ),
             enable_temporal_sender_reputation=bool(
                 getattr(args, "vita_enable_temporal_sender_reputation", False)
             ),
@@ -198,6 +207,9 @@ class R_VITAPolicy:
             ),
             message_recovery_confidence_temperature=float(
                 getattr(args, "vita_message_recovery_confidence_temperature", 0.5)
+            ),
+            message_recovery_good_quality_threshold=float(
+                getattr(args, "vita_message_recovery_good_quality_threshold", 0.8)
             ),
         )
 
@@ -543,10 +555,20 @@ class R_VITAPolicy:
                 "dropped_malicious_ratio": float(eval_out["dropped_malicious_ratio"].item()),
                 "malicious_keep_ratio": float(eval_out["malicious_keep_ratio"].item()),
                 "clean_keep_ratio": float(eval_out["clean_keep_ratio"].item()),
+                "clean_message_keep_ratio": float(eval_out["clean_message_keep_ratio"].item()),
+                "attacked_node_message_leakage_ratio": float(eval_out["attacked_node_message_leakage_ratio"].item()),
+                "recoverable_link_keep_ratio": float(eval_out["recoverable_link_keep_ratio"].item()),
+                "good_recovery_keep_ratio": float(eval_out["good_recovery_keep_ratio"].item()),
+                "bad_recovery_keep_ratio": float(eval_out["bad_recovery_keep_ratio"].item()),
+                "quality_weighted_harmful_keep_ratio": float(eval_out["quality_weighted_harmful_keep_ratio"].item()),
                 "attacked_node_keep_ratio": float(eval_out["attacked_node_keep_ratio"].item()),
                 "attacked_edge_keep_ratio": float(eval_out["attacked_edge_keep_ratio"].item()),
                 "receiver_threshold_mean": float(eval_out["receiver_threshold_mean"].item()),
+                "receiver_clean_threshold_mean": float(eval_out["receiver_clean_threshold_mean"].item()),
+                "receiver_recovery_threshold_mean": float(eval_out["receiver_recovery_threshold_mean"].item()),
                 "receiver_keep_rate": float(eval_out["receiver_keep_rate"].item()),
+                "receiver_clean_keep_rate": float(eval_out["receiver_clean_keep_rate"].item()),
+                "receiver_recovery_keep_rate": float(eval_out["receiver_recovery_keep_rate"].item()),
                 "receiver_threshold_candidate_count": float(eval_out["receiver_threshold_candidate_count"].item()),
                 "receiver_threshold_under_topk_rate": float(eval_out["receiver_threshold_under_topk_rate"].item()),
                 "receiver_topk_mask_agreement": float(eval_out["receiver_topk_mask_agreement"].item()),
@@ -640,10 +662,20 @@ class R_VITAPolicy:
         dropped_malicious_ratio_list = []
         malicious_keep_ratio_list = []
         clean_keep_ratio_list = []
+        clean_message_keep_ratio_list = []
+        attacked_node_message_leakage_ratio_list = []
+        recoverable_link_keep_ratio_list = []
+        good_recovery_keep_ratio_list = []
+        bad_recovery_keep_ratio_list = []
+        quality_weighted_harmful_keep_ratio_list = []
         attacked_node_keep_ratio_list = []
         attacked_edge_keep_ratio_list = []
         receiver_threshold_mean_list = []
+        receiver_clean_threshold_mean_list = []
+        receiver_recovery_threshold_mean_list = []
         receiver_keep_rate_list = []
+        receiver_clean_keep_rate_list = []
+        receiver_recovery_keep_rate_list = []
         receiver_threshold_candidate_count_list = []
         receiver_threshold_under_topk_rate_list = []
         receiver_topk_mask_agreement_list = []
@@ -732,10 +764,20 @@ class R_VITAPolicy:
             dropped_malicious_ratio_list.append(_scalar_metric(eval_out["dropped_malicious_ratio"], device=self.device))
             malicious_keep_ratio_list.append(_scalar_metric(eval_out["malicious_keep_ratio"], device=self.device))
             clean_keep_ratio_list.append(_scalar_metric(eval_out["clean_keep_ratio"], device=self.device))
+            clean_message_keep_ratio_list.append(_scalar_metric(eval_out["clean_message_keep_ratio"], device=self.device))
+            attacked_node_message_leakage_ratio_list.append(_scalar_metric(eval_out["attacked_node_message_leakage_ratio"], device=self.device))
+            recoverable_link_keep_ratio_list.append(_scalar_metric(eval_out["recoverable_link_keep_ratio"], device=self.device))
+            good_recovery_keep_ratio_list.append(_scalar_metric(eval_out["good_recovery_keep_ratio"], device=self.device))
+            bad_recovery_keep_ratio_list.append(_scalar_metric(eval_out["bad_recovery_keep_ratio"], device=self.device))
+            quality_weighted_harmful_keep_ratio_list.append(_scalar_metric(eval_out["quality_weighted_harmful_keep_ratio"], device=self.device))
             attacked_node_keep_ratio_list.append(_scalar_metric(eval_out["attacked_node_keep_ratio"], device=self.device))
             attacked_edge_keep_ratio_list.append(_scalar_metric(eval_out["attacked_edge_keep_ratio"], device=self.device))
             receiver_threshold_mean_list.append(_scalar_metric(eval_out["receiver_threshold_mean"], device=self.device))
+            receiver_clean_threshold_mean_list.append(_scalar_metric(eval_out["receiver_clean_threshold_mean"], device=self.device))
+            receiver_recovery_threshold_mean_list.append(_scalar_metric(eval_out["receiver_recovery_threshold_mean"], device=self.device))
             receiver_keep_rate_list.append(_scalar_metric(eval_out["receiver_keep_rate"], device=self.device))
+            receiver_clean_keep_rate_list.append(_scalar_metric(eval_out["receiver_clean_keep_rate"], device=self.device))
+            receiver_recovery_keep_rate_list.append(_scalar_metric(eval_out["receiver_recovery_keep_rate"], device=self.device))
             receiver_threshold_candidate_count_list.append(_scalar_metric(eval_out["receiver_threshold_candidate_count"], device=self.device))
             receiver_threshold_under_topk_rate_list.append(_scalar_metric(eval_out["receiver_threshold_under_topk_rate"], device=self.device))
             receiver_topk_mask_agreement_list.append(_scalar_metric(eval_out["receiver_topk_mask_agreement"], device=self.device))
@@ -804,6 +846,12 @@ class R_VITAPolicy:
         dropped_malicious_ratio = torch.stack(dropped_malicious_ratio_list, dim=0).mean() if dropped_malicious_ratio_list else torch.zeros((), device=self.device)
         malicious_keep_ratio = torch.stack(malicious_keep_ratio_list, dim=0).mean() if malicious_keep_ratio_list else torch.zeros((), device=self.device)
         clean_keep_ratio = torch.stack(clean_keep_ratio_list, dim=0).mean() if clean_keep_ratio_list else torch.zeros((), device=self.device)
+        clean_message_keep_ratio = torch.stack(clean_message_keep_ratio_list, dim=0).mean() if clean_message_keep_ratio_list else torch.zeros((), device=self.device)
+        attacked_node_message_leakage_ratio = torch.stack(attacked_node_message_leakage_ratio_list, dim=0).mean() if attacked_node_message_leakage_ratio_list else torch.zeros((), device=self.device)
+        recoverable_link_keep_ratio = torch.stack(recoverable_link_keep_ratio_list, dim=0).mean() if recoverable_link_keep_ratio_list else torch.zeros((), device=self.device)
+        good_recovery_keep_ratio = torch.stack(good_recovery_keep_ratio_list, dim=0).mean() if good_recovery_keep_ratio_list else torch.zeros((), device=self.device)
+        bad_recovery_keep_ratio = torch.stack(bad_recovery_keep_ratio_list, dim=0).mean() if bad_recovery_keep_ratio_list else torch.zeros((), device=self.device)
+        quality_weighted_harmful_keep_ratio = torch.stack(quality_weighted_harmful_keep_ratio_list, dim=0).mean() if quality_weighted_harmful_keep_ratio_list else torch.zeros((), device=self.device)
         kept_utility_target_mean = torch.zeros((), device=self.device)
         dropped_utility_target_mean = torch.zeros((), device=self.device)
         useful_keep_ratio = torch.zeros((), device=self.device)
@@ -822,7 +870,11 @@ class R_VITAPolicy:
         dynamic_budget_mean = torch.zeros((), device=self.device)
         topk_budget_loss = torch.zeros((), device=self.device)
         receiver_threshold_mean = torch.stack(receiver_threshold_mean_list, dim=0).mean() if receiver_threshold_mean_list else torch.zeros((), device=self.device)
+        receiver_clean_threshold_mean = torch.stack(receiver_clean_threshold_mean_list, dim=0).mean() if receiver_clean_threshold_mean_list else torch.zeros((), device=self.device)
+        receiver_recovery_threshold_mean = torch.stack(receiver_recovery_threshold_mean_list, dim=0).mean() if receiver_recovery_threshold_mean_list else torch.zeros((), device=self.device)
         receiver_keep_rate = torch.stack(receiver_keep_rate_list, dim=0).mean() if receiver_keep_rate_list else torch.zeros((), device=self.device)
+        receiver_clean_keep_rate = torch.stack(receiver_clean_keep_rate_list, dim=0).mean() if receiver_clean_keep_rate_list else torch.zeros((), device=self.device)
+        receiver_recovery_keep_rate = torch.stack(receiver_recovery_keep_rate_list, dim=0).mean() if receiver_recovery_keep_rate_list else torch.zeros((), device=self.device)
         receiver_threshold_candidate_count = torch.stack(receiver_threshold_candidate_count_list, dim=0).mean() if receiver_threshold_candidate_count_list else torch.zeros((), device=self.device)
         receiver_threshold_under_topk_rate = torch.stack(receiver_threshold_under_topk_rate_list, dim=0).mean() if receiver_threshold_under_topk_rate_list else torch.zeros((), device=self.device)
         receiver_topk_mask_agreement = torch.stack(receiver_topk_mask_agreement_list, dim=0).mean() if receiver_topk_mask_agreement_list else torch.zeros((), device=self.device)
@@ -873,7 +925,11 @@ class R_VITAPolicy:
             "dynamic_budget_mean": float(dynamic_budget_mean.item()),
             "topk_budget_loss": float(topk_budget_loss.item()),
             "receiver_threshold_mean": float(receiver_threshold_mean.item()),
+            "receiver_clean_threshold_mean": float(receiver_clean_threshold_mean.item()),
+            "receiver_recovery_threshold_mean": float(receiver_recovery_threshold_mean.item()),
             "receiver_keep_rate": float(receiver_keep_rate.item()),
+            "receiver_clean_keep_rate": float(receiver_clean_keep_rate.item()),
+            "receiver_recovery_keep_rate": float(receiver_recovery_keep_rate.item()),
             "receiver_threshold_candidate_count": float(receiver_threshold_candidate_count.item()),
             "receiver_threshold_under_topk_rate": float(receiver_threshold_under_topk_rate.item()),
             "receiver_topk_mask_agreement": float(receiver_topk_mask_agreement.item()),
@@ -914,6 +970,12 @@ class R_VITAPolicy:
             "dropped_malicious_ratio": float(dropped_malicious_ratio.item()),
             "malicious_keep_ratio": float(malicious_keep_ratio.item()),
             "clean_keep_ratio": float(clean_keep_ratio.item()),
+            "clean_message_keep_ratio": float(clean_message_keep_ratio.item()),
+            "attacked_node_message_leakage_ratio": float(attacked_node_message_leakage_ratio.item()),
+            "recoverable_link_keep_ratio": float(recoverable_link_keep_ratio.item()),
+            "good_recovery_keep_ratio": float(good_recovery_keep_ratio.item()),
+            "bad_recovery_keep_ratio": float(bad_recovery_keep_ratio.item()),
+            "quality_weighted_harmful_keep_ratio": float(quality_weighted_harmful_keep_ratio.item()),
             "kept_utility_target_mean": float(kept_utility_target_mean.item()),
             "dropped_utility_target_mean": float(dropped_utility_target_mean.item()),
             "useful_keep_ratio": float(useful_keep_ratio.item()),

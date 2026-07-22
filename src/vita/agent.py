@@ -101,6 +101,9 @@ class VITAAgentConfig:
     receiver_threshold_target_keep_rate: float = 0.4
     receiver_threshold_keep_weight: float = 0.0
     receiver_threshold_supervision_weight: float = 0.0
+    enable_recovery_aware_gate: bool = False
+    receiver_recovery_threshold_min: float = 0.45
+    receiver_recovery_threshold_max: float = 0.85
     enable_temporal_sender_reputation: bool = False
     sender_reputation_mode: str = "legacy"
     reputation_initial_attack_prob: float = 0.2
@@ -111,12 +114,21 @@ class VITAAgentConfig:
     message_recovery_loss_weight: float = 0.0
     message_recovery_confidence_weight: float = 0.0
     message_recovery_confidence_temperature: float = 0.5
+    message_recovery_good_quality_threshold: float = 0.8
 
 
 class VITAAgent(torch.nn.Module):
     def __init__(self, cfg: VITAAgentConfig):
         super().__init__()
         self.cfg = cfg
+        if cfg.enable_recovery_aware_gate and not cfg.enable_receiver_threshold:
+            raise ValueError(
+                "Recovery-aware gating requires receiver-adaptive threshold routing."
+            )
+        if cfg.enable_recovery_aware_gate and not cfg.enable_message_recovery:
+            raise ValueError(
+                "Recovery-aware gating requires message recovery to be enabled."
+            )
         self.actor_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
         self.critic_encoder = FeatureEncoder(cfg.state_dim, cfg.hidden_dim)
         self.comm_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
@@ -163,6 +175,9 @@ class VITAAgent(torch.nn.Module):
             max_threshold=cfg.receiver_threshold_max,
             temperature=cfg.receiver_threshold_temperature,
             topk_k=cfg.receiver_threshold_topk_k,
+            recovery_aware=cfg.enable_recovery_aware_gate,
+            recovery_min_threshold=cfg.receiver_recovery_threshold_min,
+            recovery_max_threshold=cfg.receiver_recovery_threshold_max,
         )
         self.temporal_sender_reputation = TemporalSenderReputation(
             enable=cfg.enable_temporal_sender_reputation,
@@ -215,6 +230,10 @@ class VITAAgent(torch.nn.Module):
         has_recovery = any(key.startswith("message_recovery.") for key in state_dict)
         has_dynamic_router = any(key.startswith("dynamic_topk_router.") for key in state_dict)
         has_threshold_router = any(key.startswith("receiver_threshold_router.") for key in state_dict)
+        has_recovery_threshold_head = any(
+            key.startswith("receiver_threshold_router.recovery_threshold_mlp.")
+            for key in state_dict
+        )
         if (
             (not has_trust)
             or (not has_utility_head)
@@ -226,6 +245,10 @@ class VITAAgent(torch.nn.Module):
             or (self.cfg.enable_message_recovery and not has_recovery)
             or (not has_dynamic_router)
             or (not has_threshold_router)
+            or (
+                self.cfg.enable_recovery_aware_gate
+                and not has_recovery_threshold_head
+            )
         ):
             return super().load_state_dict(state_dict, strict=False)
         return super().load_state_dict(state_dict, strict=strict)
@@ -1127,11 +1150,21 @@ class VITAAgent(torch.nn.Module):
                 "edge_keep_mean": zero,
                 "attacked_node_keep_ratio": zero,
                 "attacked_edge_keep_ratio": zero,
+                "clean_message_keep_ratio": zero,
+                "attacked_node_message_leakage_ratio": zero,
+                "recoverable_link_keep_ratio": zero,
+                "good_recovery_keep_ratio": zero,
+                "bad_recovery_keep_ratio": zero,
+                "quality_weighted_harmful_keep_ratio": zero,
                 "dynamic_k_mean": zero,
                 "dynamic_budget_mean": zero,
                 "topk_budget_loss": zero,
                 "receiver_threshold_mean": zero,
+                "receiver_clean_threshold_mean": zero,
+                "receiver_recovery_threshold_mean": zero,
                 "receiver_keep_rate": zero,
+                "receiver_clean_keep_rate": zero,
+                "receiver_recovery_keep_rate": zero,
                 "receiver_threshold_candidate_count": zero,
                 "receiver_threshold_under_topk_rate": zero,
                 "receiver_topk_mask_agreement": zero,
@@ -1307,7 +1340,11 @@ class VITAAgent(torch.nn.Module):
         dynamic_k_mean = communication_mask.squeeze(-1).sum(dim=-1).mean()
         dynamic_budget_mean = torch.ones_like(dynamic_k_mean)
         receiver_threshold_mean = self._zero_scalar(self_feat)
+        receiver_clean_threshold_mean = self._zero_scalar(self_feat)
+        receiver_recovery_threshold_mean = self._zero_scalar(self_feat)
         receiver_keep_rate = self._zero_scalar(self_feat)
+        receiver_clean_keep_rate = self._zero_scalar(self_feat)
+        receiver_recovery_keep_rate = self._zero_scalar(self_feat)
         receiver_threshold_candidate_count = self._zero_scalar(self_feat)
         receiver_threshold_under_topk_rate = self._zero_scalar(self_feat)
         receiver_topk_mask_agreement = self._zero_scalar(self_feat)
@@ -1333,6 +1370,8 @@ class VITAAgent(torch.nn.Module):
                 node_keep.detach(),
                 edge_keep.detach(),
                 communication_mask,
+                edge_issue=recovery_out["edge_issue"].detach(),
+                repair_confidence=recovery_out["repair_confidence"].detach(),
             )
             trust_strength = float(self.trust_strength)
             threshold_topk_k = int(max(0, getattr(self.cfg, "receiver_threshold_topk_k", 0)))
@@ -1349,7 +1388,11 @@ class VITAAgent(torch.nn.Module):
             dynamic_k_mean = self._zero_scalar(self_feat)
             dynamic_budget_mean = self._zero_scalar(self_feat)
             receiver_threshold_mean = threshold_out["threshold"].mean()
+            receiver_clean_threshold_mean = threshold_out["clean_threshold"].mean()
+            receiver_recovery_threshold_mean = threshold_out["recovery_threshold"].mean()
             receiver_keep_rate = threshold_out["keep_rate_soft"].mean()
+            receiver_clean_keep_rate = threshold_out["clean_keep_rate_soft"].mean()
+            receiver_recovery_keep_rate = threshold_out["recovery_keep_rate_soft"].mean()
             receiver_threshold_candidate_count = threshold_out["threshold_candidate_count"]
             receiver_threshold_under_topk_rate = threshold_out["threshold_under_topk_rate"]
             receiver_topk_mask_agreement = threshold_out["topk_mask_agreement"]
@@ -1551,6 +1594,12 @@ class VITAAgent(torch.nn.Module):
         edge_keep_mean = zero
         attacked_node_keep_ratio = zero
         attacked_edge_keep_ratio = zero
+        clean_message_keep_ratio = zero
+        attacked_node_message_leakage_ratio = zero
+        recoverable_link_keep_ratio = zero
+        good_recovery_keep_ratio = zero
+        bad_recovery_keep_ratio = zero
+        quality_weighted_harmful_keep_ratio = zero
         receiver_threshold_mean_metric = receiver_threshold_mean
         receiver_keep_rate_metric = receiver_keep_rate
         receiver_threshold_loss_metric = receiver_threshold_loss
@@ -1637,6 +1686,88 @@ class VITAAgent(torch.nn.Module):
         if bool(attacked_edge_mask.any()):
             attacked_edge_keep_ratio = aggregate_mask.squeeze(-1)[attacked_edge_mask].mean()
 
+        aggregate_keep = aggregate_mask.squeeze(-1)
+        sender_valid_mask = candidate_valid_mask
+        node_attack_target = node_attack_mask.squeeze(-1).clamp(0.0, 1.0)
+        link_attack_target = torch.maximum(
+            edge_corrupt_mask, edge_drop_mask
+        ).squeeze(-1).clamp(0.0, 1.0)
+        clean_message_mask = (
+            (node_attack_target <= 0.5)
+            & (link_attack_target <= 0.5)
+            & sender_valid_mask
+        )
+        if bool(clean_message_mask.any()):
+            clean_message_keep_ratio = aggregate_keep[clean_message_mask].mean()
+
+        attacked_node_message_mask = (
+            (node_attack_target > 0.5) & sender_valid_mask
+        )
+        if bool(attacked_node_message_mask.any()):
+            attacked_node_message_leakage_ratio = aggregate_keep[
+                attacked_node_message_mask
+            ].mean()
+
+        recoverable_link_mask = (
+            (node_attack_target <= 0.5)
+            & (link_attack_target > 0.5)
+            & sender_valid_mask
+        )
+        if bool(recoverable_link_mask.any()):
+            recoverable_link_keep_ratio = aggregate_keep[
+                recoverable_link_mask
+            ].mean()
+
+        recovery_quality = recovery_out["recovery_quality_target"].squeeze(-1)
+        recovery_diagnostic_mask = (
+            recovery_out["recovery_diagnostic_mask"].squeeze(-1) > 0.5
+        )
+        quality_threshold = float(
+            max(
+                0.0,
+                min(
+                    1.0,
+                    getattr(
+                        self.cfg,
+                        "message_recovery_good_quality_threshold",
+                        0.8,
+                    ),
+                ),
+            )
+        )
+        good_recovery_mask = (
+            recovery_diagnostic_mask
+            & (recovery_quality >= quality_threshold)
+            & sender_valid_mask
+        )
+        bad_recovery_mask = (
+            recovery_diagnostic_mask
+            & (recovery_quality < quality_threshold)
+            & sender_valid_mask
+        )
+        if bool(good_recovery_mask.any()):
+            good_recovery_keep_ratio = aggregate_keep[
+                good_recovery_mask
+            ].mean()
+        if bool(bad_recovery_mask.any()):
+            bad_recovery_keep_ratio = aggregate_keep[
+                bad_recovery_mask
+            ].mean()
+
+        valid_float = sender_valid_mask.to(aggregate_keep.dtype)
+        node_harm = node_attack_target * valid_float
+        link_harm = (
+            (1.0 - node_attack_target)
+            * link_attack_target
+            * (1.0 - recovery_quality)
+            * valid_float
+        )
+        harmful_weight = (node_harm + link_harm).clamp(0.0, 1.0)
+        if bool((harmful_weight > 1e-6).any()):
+            quality_weighted_harmful_keep_ratio = (
+                aggregate_keep * harmful_weight
+            ).sum() / harmful_weight.sum().clamp_min(1e-6)
+
         effective_trust_strength = (
             float(self.trust_strength) if bool(self.cfg.enable_trust) else 0.0
         )
@@ -1708,11 +1839,21 @@ class VITAAgent(torch.nn.Module):
             "edge_keep_mean": edge_keep_mean,
             "attacked_node_keep_ratio": attacked_node_keep_ratio,
             "attacked_edge_keep_ratio": attacked_edge_keep_ratio,
+            "clean_message_keep_ratio": clean_message_keep_ratio,
+            "attacked_node_message_leakage_ratio": attacked_node_message_leakage_ratio,
+            "recoverable_link_keep_ratio": recoverable_link_keep_ratio,
+            "good_recovery_keep_ratio": good_recovery_keep_ratio,
+            "bad_recovery_keep_ratio": bad_recovery_keep_ratio,
+            "quality_weighted_harmful_keep_ratio": quality_weighted_harmful_keep_ratio,
             "dynamic_k_mean": dynamic_k_mean,
             "dynamic_budget_mean": dynamic_budget_mean,
             "topk_budget_loss": topk_budget_loss,
             "receiver_threshold_mean": receiver_threshold_mean_metric,
+            "receiver_clean_threshold_mean": receiver_clean_threshold_mean,
+            "receiver_recovery_threshold_mean": receiver_recovery_threshold_mean,
             "receiver_keep_rate": receiver_keep_rate_metric,
+            "receiver_clean_keep_rate": receiver_clean_keep_rate,
+            "receiver_recovery_keep_rate": receiver_recovery_keep_rate,
             "receiver_threshold_candidate_count": receiver_threshold_candidate_count,
             "receiver_threshold_under_topk_rate": receiver_threshold_under_topk_rate,
             "receiver_topk_mask_agreement": receiver_topk_mask_agreement,

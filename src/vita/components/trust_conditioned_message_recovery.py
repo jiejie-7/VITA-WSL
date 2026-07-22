@@ -80,6 +80,10 @@ class TrustConditionedMessageRecovery(nn.Module):
                 "repair_alpha": torch.zeros_like(edge_issue),
                 "edge_usability": (1.0 - edge_issue).clamp(0.0, 1.0),
                 "gate_target": ((1.0 - node_prob) * (1.0 - edge_issue)).clamp(0.0, 1.0),
+                "edge_issue": edge_issue,
+                "recovery_quality_target": torch.zeros_like(edge_issue),
+                "recovery_per_edge_error": torch.zeros_like(edge_issue),
+                "recovery_diagnostic_mask": torch.zeros_like(edge_issue),
                 "recovery_loss": zero,
                 "recovery_raw": zero,
                 "recovery_confidence_mean": zero,
@@ -137,15 +141,17 @@ class TrustConditionedMessageRecovery(nn.Module):
 
         recovery_loss = zero
         recovery_raw = zero
+        recovery_quality_target = torch.zeros_like(edge_issue)
+        recovery_per_edge_error = torch.zeros_like(edge_issue)
+        recovery_diagnostic_mask = torch.zeros_like(edge_issue)
         if (
-            training
-            and clean_messages is not None
+            clean_messages is not None
             and node_attack_targets is not None
             and edge_attack_targets is not None
         ):
             drop = torch.zeros_like(edge_attack_targets) if drop_targets is None else drop_targets
             link_target = torch.maximum(edge_attack_targets, drop).clamp(0.0, 1.0)
-            repair_train_mask = (
+            recovery_diagnostic_mask = (
                 (1.0 - node_attack_targets.clamp(0.0, 1.0))
                 * link_target
                 * sender_mask
@@ -162,25 +168,28 @@ class TrustConditionedMessageRecovery(nn.Module):
                 eps=1e-6,
             ).unsqueeze(-1)
             per_edge_error = smooth + 0.25 * cosine
-            recovery_raw = self._masked_mean(per_edge_error, repair_train_mask)
-
-            confidence_target = torch.exp(
+            recovery_per_edge_error = per_edge_error.detach()
+            recovery_quality_target = torch.exp(
                 -per_edge_error.detach() / self.confidence_temperature
             ).clamp(0.0, 1.0)
+            recovery_raw = self._masked_mean(per_edge_error, recovery_diagnostic_mask)
             gate_target = (
                 (1.0 - node_attack_targets.clamp(0.0, 1.0))
-                * ((1.0 - link_target) + link_target * confidence_target)
+                * ((1.0 - link_target) + link_target * recovery_quality_target)
             ).clamp(0.0, 1.0)
-            confidence_loss = F.binary_cross_entropy(
-                repair_confidence,
-                confidence_target,
-                reduction="none",
-            )
-            confidence_raw = self._masked_mean(confidence_loss, repair_train_mask)
-            recovery_loss = (
-                self.loss_weight * recovery_raw
-                + self.confidence_weight * confidence_raw
-            )
+            if training:
+                confidence_loss = F.binary_cross_entropy(
+                    repair_confidence,
+                    recovery_quality_target,
+                    reduction="none",
+                )
+                confidence_raw = self._masked_mean(
+                    confidence_loss, recovery_diagnostic_mask
+                )
+                recovery_loss = (
+                    self.loss_weight * recovery_raw
+                    + self.confidence_weight * confidence_raw
+                )
 
         valid_count = sender_mask.sum().clamp_min(1.0)
         drop_mask = availability_issue * sender_mask
@@ -192,6 +201,10 @@ class TrustConditionedMessageRecovery(nn.Module):
             "repair_alpha": repair_alpha,
             "edge_usability": edge_usability,
             "gate_target": gate_target,
+            "edge_issue": edge_issue,
+            "recovery_quality_target": recovery_quality_target.detach(),
+            "recovery_per_edge_error": recovery_per_edge_error,
+            "recovery_diagnostic_mask": recovery_diagnostic_mask.detach(),
             "recovery_loss": recovery_loss,
             "recovery_raw": recovery_raw.detach(),
             "recovery_confidence_mean": (repair_confidence * sender_mask).sum() / valid_count,
