@@ -285,6 +285,7 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_trust_preliminary_edge_weight", str(_as_float(model_cfg.get("trust_preliminary_edge_weight", 0.5), name="model.trust_preliminary_edge_weight"))]
         if bool(model_cfg.get("enable_message_recovery", False)):
             _flag_store_true(args, "vita_enable_message_recovery", True)
+        args += ["--vita_message_recovery_mode", str(model_cfg.get("message_recovery_mode", "learned"))]
         args += ["--vita_message_recovery_loss_weight", str(_as_float(model_cfg.get("message_recovery_loss_weight", 0.0), name="model.message_recovery_loss_weight"))]
         args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
         args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]
@@ -351,7 +352,16 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
 
     eval_interval = _as_int(train_cfg.get("eval_interval_updates", 0), name="train.eval_interval_updates")
     eval_episodes = _as_int(train_cfg.get("eval_episodes", 0), name="train.eval_episodes")
-    if eval_interval > 0 and eval_episodes > 0:
+    eval_only = bool(onpolicy_cfg.get("eval_only", False))
+    if eval_only:
+        model_dir = onpolicy_cfg.get("model_dir")
+        if not model_dir:
+            raise ValueError("onpolicy.model_dir is required when onpolicy.eval_only=true")
+        _flag_store_true(args, "use_eval", True)
+        _flag_store_true(args, "eval_only", True)
+        args += ["--model_dir", str(model_dir)]
+        args += ["--eval_episodes", str(max(1, eval_episodes))]
+    elif eval_interval > 0 and eval_episodes > 0:
         _flag_store_true(args, "use_eval", True)
         args += ["--eval_interval", str(eval_interval)]
         args += ["--eval_episodes", str(eval_episodes)]
@@ -553,6 +563,7 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_trust_preliminary_edge_weight", str(_as_float(model_cfg.get("trust_preliminary_edge_weight", 0.5), name="model.trust_preliminary_edge_weight"))]
         if bool(model_cfg.get("enable_message_recovery", False)):
             _flag_store_true(args, "vita_enable_message_recovery", True)
+        args += ["--vita_message_recovery_mode", str(model_cfg.get("message_recovery_mode", "learned"))]
         args += ["--vita_message_recovery_loss_weight", str(_as_float(model_cfg.get("message_recovery_loss_weight", 0.0), name="model.message_recovery_loss_weight"))]
         args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
         args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]

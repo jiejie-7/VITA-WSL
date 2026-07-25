@@ -127,7 +127,8 @@ class VIBGATLayer(nn.Module):
         comm_mask: torch.Tensor,
         recv_features: torch.Tensor | None = None,
         valid_mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+        return_debug: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, dict[str, torch.Tensor]]:
         if recv_features is None:
             recv_features = self.decode_messages(recv_messages)
 
@@ -164,10 +165,24 @@ class VIBGATLayer(nn.Module):
         attn_weights = attn_weights * neighbor_mask
         norm = attn_weights.sum(dim=-1, keepdim=True).clamp_min(1e-6)
         attn_weights = (attn_weights / norm).unsqueeze(-2)
+        edge_attention_weight = attn_weights.squeeze(-2).unsqueeze(-1)
         value_gate = torch.nan_to_num(
             comm_mask, nan=0.0, posinf=1.0, neginf=0.0
         ).clamp(0.0, 1.0)
         weighted_values = values * value_gate
         context = torch.matmul(attn_weights, weighted_values).squeeze(-2)
         comm_feat = self.out_proj(context)
+        if return_debug:
+            edge_value_contribution = (
+                edge_attention_weight * weighted_values
+            ).norm(dim=-1, keepdim=True)
+            attention_entropy = -(
+                edge_attention_weight.squeeze(-1)
+                * torch.log(edge_attention_weight.squeeze(-1).clamp_min(1e-8))
+            ).sum(dim=-1, keepdim=True)
+            return comm_feat, {
+                "edge_attention_weight": edge_attention_weight,
+                "edge_value_contribution": edge_value_contribution,
+                "attention_entropy_per_receiver": attention_entropy,
+            }
         return comm_feat

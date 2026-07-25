@@ -116,6 +116,7 @@ class VITAAgentConfig:
     reputation_evidence_clip: float = 2.0
     reputation_brier_weight: float = 0.0
     enable_message_recovery: bool = False
+    message_recovery_mode: str = "learned"
     message_recovery_loss_weight: float = 0.0
     message_recovery_confidence_weight: float = 0.0
     message_recovery_confidence_temperature: float = 0.5
@@ -214,6 +215,7 @@ class VITAAgent(torch.nn.Module):
             message_dim,
             cfg.hidden_dim,
             enable=cfg.enable_message_recovery,
+            mode=cfg.message_recovery_mode,
             loss_weight=cfg.message_recovery_loss_weight,
             confidence_weight=cfg.message_recovery_confidence_weight,
             confidence_temperature=cfg.message_recovery_confidence_temperature,
@@ -1143,6 +1145,7 @@ class VITAAgent(torch.nn.Module):
         *,
         deterministic: bool,
         training: bool,
+        collect_debug: bool = False,
     ) -> Dict[str, torch.Tensor]:
         if (not self.comm_enabled) or (self.comm_strength <= 0.0):
             zero = self._zero_scalar(self_feat)
@@ -1156,6 +1159,10 @@ class VITAAgent(torch.nn.Module):
             )
             return {
                 "comm_feat": torch.zeros_like(self_feat),
+                "fixed_route_received_comm_feat": torch.zeros_like(self_feat),
+                "recovery_content_attention_l1_per_receiver": torch.zeros(
+                    bsz, 1, device=self_feat.device, dtype=self_feat.dtype
+                ),
                 "kl_loss": zero,
                 "kl_raw": zero,
                 "vib_consistency_loss": zero,
@@ -1246,9 +1253,15 @@ class VITAAgent(torch.nn.Module):
                 "receiver_gate_supervision_loss": zero,
                 "message_recovery_loss": zero,
                 "message_recovery_raw": zero,
+                "corrupted_recovery_raw": zero,
+                "recovery_normalized_gain": zero,
+                "recovery_cosine_similarity": zero,
+                "recovery_activation_precision": zero,
+                "recovery_false_activation_ratio": zero,
                 "recovery_confidence_mean": zero,
                 "recovery_active_ratio": zero,
                 "recovered_drop_ratio": zero,
+                "attention_entropy": zero,
                 "edge_reliability": edge_zeros,
                 "edge_allocation": edge_zeros,
                 "edge_utility": edge_zeros,
@@ -1263,6 +1276,13 @@ class VITAAgent(torch.nn.Module):
                 "preliminary_edge_attack_prob": edge_zeros,
                 "repair_confidence": edge_zeros,
                 "repair_alpha": edge_zeros,
+                "recovery_diagnostic_mask": edge_zeros,
+                "recovery_per_edge_error": edge_zeros,
+                "corrupted_recovery_per_edge_error": edge_zeros,
+                "recovery_cosine_similarity_per_edge": edge_zeros,
+                "edge_attention_weight": edge_zeros,
+                "edge_value_contribution": edge_zeros,
+                "edge_sender_mask": edge_zeros,
                 "edge_valid_mask": edge_zeros,
             }
 
@@ -1351,10 +1371,12 @@ class VITAAgent(torch.nn.Module):
         if (not bool(getattr(self.cfg, "enable_node_attack", False))) and neighbor_malicious is not None:
             combined_edge_targets = torch.maximum(combined_edge_targets, neighbor_malicious.clamp(0.0, 1.0))
         recv_messages = recv_messages * attacked_recv_mask
+        attacked_received_messages = recv_messages
         if bool(self.cfg.bypass_vib):
             recv_feat = recv_messages
         else:
             recv_feat = self.vib_gat.decode_messages(recv_messages)
+        attacked_received_feat = recv_feat
 
         (
             trust_logits,
@@ -1594,15 +1616,40 @@ class VITAAgent(torch.nn.Module):
                     avail_actions,
                 )
 
-        comm_feat = self.vib_gat.aggregate_messages(
+        comm_feat, attention_debug = self.vib_gat.aggregate_messages(
             trust_context,
             recv_messages,
             attn_trust_mask,
             aggregate_mask,
             recv_features=recv_feat,
             valid_mask=communication_mask,
+            return_debug=True,
         )
         comm_feat = self.comm_dropout(comm_feat)
+        attention_entropy = attention_debug["attention_entropy_per_receiver"].mean()
+        fixed_route_received_comm_feat = comm_feat
+        recovery_content_attention_l1_per_receiver = torch.zeros(
+            self_feat.size(0), 1, device=self_feat.device, dtype=self_feat.dtype
+        )
+        if collect_debug and bool(getattr(self.cfg, "enable_message_recovery", False)):
+            fixed_route_received_comm_feat, received_attention_debug = (
+                self.vib_gat.aggregate_messages(
+                    trust_context,
+                    attacked_received_messages,
+                    attn_trust_mask,
+                    aggregate_mask,
+                    recv_features=attacked_received_feat,
+                    valid_mask=communication_mask,
+                    return_debug=True,
+                )
+            )
+            fixed_route_received_comm_feat = self.comm_dropout(
+                fixed_route_received_comm_feat
+            )
+            recovery_content_attention_l1_per_receiver = (
+                attention_debug["edge_attention_weight"]
+                - received_attention_debug["edge_attention_weight"]
+            ).abs().sum(dim=1)
 
         if not self.cfg.enable_kl:
             kl_loss = self._zero_scalar(self_feat)
@@ -1897,6 +1944,10 @@ class VITAAgent(torch.nn.Module):
 
         return {
             "comm_feat": comm_feat,
+            "fixed_route_received_comm_feat": fixed_route_received_comm_feat,
+            "recovery_content_attention_l1_per_receiver": (
+                recovery_content_attention_l1_per_receiver
+            ),
             "kl_loss": kl_loss,
             "kl_raw": kl_raw,
             "vib_consistency_loss": vib_consistency_loss,
@@ -1987,9 +2038,15 @@ class VITAAgent(torch.nn.Module):
             "receiver_gate_supervision_loss": receiver_gate_supervision_loss_metric,
             "message_recovery_loss": recovery_out["recovery_loss"],
             "message_recovery_raw": recovery_out["recovery_raw"],
+            "corrupted_recovery_raw": recovery_out["corrupted_recovery_raw"],
+            "recovery_normalized_gain": recovery_out["recovery_normalized_gain"],
+            "recovery_cosine_similarity": recovery_out["recovery_cosine_similarity"],
+            "recovery_activation_precision": recovery_out["recovery_activation_precision"],
+            "recovery_false_activation_ratio": recovery_out["recovery_false_activation_ratio"],
             "recovery_confidence_mean": recovery_out["recovery_confidence_mean"],
             "recovery_active_ratio": recovery_out["recovery_active_ratio"],
             "recovered_drop_ratio": recovery_out["recovered_drop_ratio"],
+            "attention_entropy": attention_entropy,
             "edge_reliability": effective_reliability,
             "edge_allocation": aggregate_mask,
             "edge_utility": utility_score,
@@ -2004,6 +2061,13 @@ class VITAAgent(torch.nn.Module):
             "preliminary_edge_attack_prob": preliminary_edge_prob,
             "repair_confidence": recovery_out["repair_confidence"],
             "repair_alpha": recovery_out["repair_alpha"],
+            "recovery_diagnostic_mask": recovery_out["recovery_diagnostic_mask"],
+            "recovery_per_edge_error": recovery_out["recovery_per_edge_error"],
+            "corrupted_recovery_per_edge_error": recovery_out["corrupted_recovery_per_edge_error"],
+            "recovery_cosine_similarity_per_edge": recovery_out["recovery_cosine_similarity_per_edge"],
+            "edge_attention_weight": attention_debug["edge_attention_weight"],
+            "edge_value_contribution": attention_debug["edge_value_contribution"],
+            "edge_sender_mask": sender_mask,
             "edge_valid_mask": communication_mask,
         }
 
@@ -2058,10 +2122,36 @@ class VITAAgent(torch.nn.Module):
             receiver_self_conf=belief_out["self_conf"],
             deterministic=bool(deterministic) or bool(self.cfg.vib_deterministic),
             training=False,
+            collect_debug=return_debug,
         )
 
         fused, belief_debug = self._belief_route(self_feat, comm_out["comm_feat"], comm_out, belief_out)
         logits = self._mask_logits(self.policy_head(fused), avail_actions)
+        recovery_content_action_kl = torch.zeros(
+            self_feat.size(0), 1, device=self_feat.device, dtype=self_feat.dtype
+        )
+        recovery_content_action_flip = torch.zeros_like(recovery_content_action_kl)
+        recovery_content_comm_delta_norm = torch.zeros_like(recovery_content_action_kl)
+        if return_debug:
+            fixed_route_comm_feat = comm_out["fixed_route_received_comm_feat"]
+            fixed_route_fused, _ = self._belief_route(
+                self_feat, fixed_route_comm_feat, comm_out, belief_out
+            )
+            fixed_route_logits = self._mask_logits(
+                self.policy_head(fixed_route_fused), avail_actions
+            )
+            current_log_prob = F.log_softmax(logits, dim=-1)
+            fixed_route_log_prob = F.log_softmax(fixed_route_logits, dim=-1)
+            current_prob = current_log_prob.exp()
+            recovery_content_action_kl = (
+                current_prob * (current_log_prob - fixed_route_log_prob)
+            ).sum(dim=-1, keepdim=True)
+            recovery_content_action_flip = (
+                logits.argmax(dim=-1) != fixed_route_logits.argmax(dim=-1)
+            ).to(self_feat.dtype).unsqueeze(-1)
+            recovery_content_comm_delta_norm = (
+                comm_out["comm_feat"] - fixed_route_comm_feat
+            ).norm(dim=-1, keepdim=True)
         dist = Categorical(logits=logits)
         if deterministic:
             actions = torch.argmax(logits, dim=-1, keepdim=True)
@@ -2086,6 +2176,11 @@ class VITAAgent(torch.nn.Module):
         if return_debug:
             out.update(comm_out)
             out.update(belief_debug)
+            out.update({
+                "recovery_content_action_kl": recovery_content_action_kl,
+                "recovery_content_action_flip": recovery_content_action_flip,
+                "recovery_content_comm_delta_norm": recovery_content_comm_delta_norm,
+            })
         return out
 
     def evaluate_actions(

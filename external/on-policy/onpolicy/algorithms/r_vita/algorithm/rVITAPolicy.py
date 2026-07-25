@@ -214,6 +214,9 @@ class R_VITAPolicy:
             reputation_evidence_clip=float(getattr(args, "vita_reputation_evidence_clip", 2.0)),
             reputation_brier_weight=float(getattr(args, "vita_reputation_brier_weight", 0.0)),
             enable_message_recovery=bool(getattr(args, "vita_enable_message_recovery", False)),
+            message_recovery_mode=str(
+                getattr(args, "vita_message_recovery_mode", "learned")
+            ),
             message_recovery_loss_weight=float(
                 getattr(args, "vita_message_recovery_loss_weight", 0.0)
             ),
@@ -1096,6 +1099,17 @@ class R_VITAPolicy:
                 "preliminary_edge_attack_prob",
                 "repair_confidence",
                 "repair_alpha",
+                "recovery_diagnostic_mask",
+                "recovery_per_edge_error",
+                "corrupted_recovery_per_edge_error",
+                "recovery_cosine_similarity_per_edge",
+                "edge_attention_weight",
+                "edge_value_contribution",
+                "recovery_content_attention_l1_per_receiver",
+                "recovery_content_action_kl",
+                "recovery_content_action_flip",
+                "recovery_content_comm_delta_norm",
+                "edge_sender_mask",
             ):
                 value = out.get(key)
                 if value is not None:

@@ -676,8 +676,16 @@ def main(args):
     np.random.seed(all_args.seed)
 
     # env
-    envs = make_train_env(all_args)
-    eval_envs = make_eval_env(all_args) if all_args.use_eval else None
+    eval_only = bool(getattr(all_args, "eval_only", False))
+    if eval_only:
+        if all_args.model_dir is None:
+            raise ValueError("--model_dir is required with --eval_only")
+        all_args.use_eval = True
+        envs = make_eval_env(all_args)
+        eval_envs = envs
+    else:
+        envs = make_train_env(all_args)
+        eval_envs = make_eval_env(all_args) if all_args.use_eval else None
 
     if all_args.env_name == "SMAC":
         from smac.env.starcraft2.maps import get_map_params
@@ -711,7 +719,17 @@ def main(args):
         from onpolicy.runner.separated.smac_runner import SMACRunner as Runner
 
     runner = Runner(config)
-    runner.run()
+    if eval_only:
+        final_step = int(all_args.num_env_steps)
+        eval_update = max(
+            1,
+            final_step // max(1, int(all_args.episode_length) * int(all_args.n_rollout_threads)),
+        )
+        if hasattr(runner.trainer, "set_update"):
+            runner.trainer.set_update(eval_update)
+        runner.eval(final_step)
+    else:
+        runner.run()
 
     # post process
     envs.close()

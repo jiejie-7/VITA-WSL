@@ -53,6 +53,33 @@ class SeedOverrideTest(unittest.TestCase):
             )
             self.assertEqual(snapshot["seed"], 3)
 
+    def test_eval_overrides_are_deep_and_reach_onpolicy_args(self) -> None:
+        config_path = Path(
+            "configs/smac/MMM2/joint_node_link/"
+            "vita_mmm2_joint_node_link_recovery_v3_comm9_n5.yaml"
+        )
+        source = load_config(config_path)
+        effective = _apply_runtime_overrides(
+            source,
+            seed=1001,
+            eval_only=True,
+            model_dir="/tmp/vita-models",
+            eval_episodes=64,
+            recovery_mode="oracle",
+        )
+
+        self.assertNotIn("eval_only", source.get("onpolicy", {}))
+        self.assertEqual(source["model"]["message_recovery_mode"], "learned")
+        self.assertEqual(effective["model"]["message_recovery_mode"], "oracle")
+        self.assertEqual(effective["train"]["eval_episodes"], 64)
+
+        args = build_onpolicy_smac_args(effective, config_path=config_path)
+        self.assertIn("--eval_only", args)
+        self.assertIn("--use_eval", args)
+        self.assertEqual(args[args.index("--eval_episodes") + 1], "64")
+        self.assertEqual(args[args.index("--vita_message_recovery_mode") + 1], "oracle")
+        self.assertTrue(args[args.index("--model_dir") + 1].endswith("/tmp/vita-models"))
+
     def test_none_preserves_yaml_seed(self) -> None:
         source = {"seed": 2}
 

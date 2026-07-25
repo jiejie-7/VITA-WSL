@@ -451,6 +451,11 @@ def get_config():
                         help="Auxiliary supervision weight for pre-reputation edge attack evidence.")
     parser.add_argument("--vita_enable_message_recovery", action="store_true", default=False,
                         help="Repair transient link corruption while quarantining risky senders.")
+    parser.add_argument("--vita_message_recovery_mode", type=str, default="learned",
+                        choices=["off", "reopen_only", "context", "consensus", "learned", "oracle",
+                                 "oracle_drop", "oracle_perturb", "oracle_all",
+                                 "learned_oracle_trigger"],
+                        help="Recovery content intervention used for controlled evaluation.")
     parser.add_argument("--vita_message_recovery_loss_weight", type=float, default=0.0,
                         help="Reconstruction loss weight for trust-conditioned message recovery.")
     parser.add_argument("--vita_message_recovery_confidence_weight", type=float, default=0.0,
@@ -493,6 +498,8 @@ def get_config():
 
     # eval parameters
     parser.add_argument("--use_eval", action='store_true', default=False, help="by default, do not start evaluation. If set`, start evaluation alongside with training.")
+    parser.add_argument("--eval_only", action="store_true", default=False,
+                        help="Load model_dir and run one evaluation without training.")
     parser.add_argument("--eval_interval", type=int, default=25, help="time duration between contiunous twice evaluation progress.")
     parser.add_argument("--eval_episodes", type=int, default=32, help="number of episodes of a single evaluation.")
 

@@ -156,6 +156,39 @@ def test_decoupled_gate_does_not_change_attention_gradient():
     torch.testing.assert_close(gate.grad, expected_gradient)
 
 
+def test_attention_debug_preserves_output_and_returns_edge_diagnostics():
+    layer = _make_layer("legacy_coupled")
+    self_feat, messages, valid_mask = _inputs()
+    gate = torch.tensor([[[0.8], [0.4]]])
+    trust_mask = torch.tensor([[[0.25], [1.0]]])
+
+    plain = layer.aggregate_messages(
+        self_feat,
+        messages,
+        trust_mask,
+        gate,
+        recv_features=messages,
+        valid_mask=valid_mask,
+    )
+    debug_output, debug = layer.aggregate_messages(
+        self_feat,
+        messages,
+        trust_mask,
+        gate,
+        recv_features=messages,
+        valid_mask=valid_mask,
+        return_debug=True,
+    )
+
+    torch.testing.assert_close(debug_output, plain)
+    assert debug["edge_attention_weight"].shape == (1, 2, 1)
+    assert debug["edge_value_contribution"].shape == (1, 2, 1)
+    assert debug["attention_entropy_per_receiver"].shape == (1, 1)
+    torch.testing.assert_close(
+        debug["edge_attention_weight"].sum(dim=1), torch.ones(1, 1)
+    )
+
+
 def test_decoupled_mode_requires_explicit_valid_mask():
     layer = _make_layer("decoupled_value_gate")
     self_feat, messages, valid_mask = _inputs()
@@ -185,6 +218,7 @@ def load_tests(loader, tests, pattern):
         test_decoupled_valid_mask_excludes_unavailable_sender,
         test_decoupled_zero_gates_produce_zero_communication,
         test_decoupled_gate_does_not_change_attention_gradient,
+        test_attention_debug_preserves_output_and_returns_edge_diagnostics,
         test_decoupled_mode_requires_explicit_valid_mask,
     ):
         suite.addTest(unittest.FunctionTestCase(test_func))

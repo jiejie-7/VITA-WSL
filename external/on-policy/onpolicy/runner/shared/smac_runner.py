@@ -177,6 +177,227 @@ class SMACRunner(Runner):
         denom = np.maximum(valid.sum(axis=0), 1e-6)
         return (values * valid).sum(axis=0) / denom
 
+    def _vita_accumulate_recovery_eval(self, totals, debug_dict) -> None:
+        required = {
+            "recovery_diagnostic_mask",
+            "recovery_per_edge_error",
+            "corrupted_recovery_per_edge_error",
+            "recovery_cosine_similarity_per_edge",
+            "repair_alpha",
+            "edge_sender_mask",
+        }
+        if not required.issubset(debug_dict):
+            return
+        diagnostic = np.asarray(debug_dict["recovery_diagnostic_mask"], dtype=np.float64)
+        recovery_error = np.asarray(debug_dict["recovery_per_edge_error"], dtype=np.float64)
+        corrupted_error = np.asarray(
+            debug_dict["corrupted_recovery_per_edge_error"], dtype=np.float64
+        )
+        cosine = np.asarray(
+            debug_dict["recovery_cosine_similarity_per_edge"], dtype=np.float64
+        )
+        repair_alpha = np.asarray(debug_dict["repair_alpha"], dtype=np.float64)
+        sender_mask = np.asarray(debug_dict["edge_sender_mask"], dtype=np.float64)
+        edge_drop = np.asarray(
+            debug_dict.get("edge_drop_mask", np.zeros_like(diagnostic)),
+            dtype=np.float64,
+        )
+        edge_corrupt = np.asarray(
+            debug_dict.get("edge_corrupt_mask", np.zeros_like(diagnostic)),
+            dtype=np.float64,
+        )
+        node_attack = np.asarray(
+            debug_dict.get("node_attack_mask", np.zeros_like(diagnostic)),
+            dtype=np.float64,
+        )
+        attention = np.asarray(
+            debug_dict.get("edge_attention_weight", np.zeros_like(diagnostic)),
+            dtype=np.float64,
+        )
+        value_contribution = np.asarray(
+            debug_dict.get("edge_value_contribution", np.zeros_like(diagnostic)),
+            dtype=np.float64,
+        )
+        if not (
+            diagnostic.shape
+            == recovery_error.shape
+            == corrupted_error.shape
+            == cosine.shape
+            == repair_alpha.shape
+            == sender_mask.shape
+        ):
+            return
+
+        extra_arrays = (edge_drop, edge_corrupt, node_attack, attention, value_contribution)
+        if any(value.shape != diagnostic.shape for value in extra_arrays):
+            return
+
+        diagnostic = np.clip(diagnostic, 0.0, 1.0)
+        sender_mask = np.clip(sender_mask, 0.0, 1.0)
+        edge_drop = np.clip(edge_drop, 0.0, 1.0)
+        edge_corrupt = np.clip(edge_corrupt, 0.0, 1.0)
+        node_attack = np.clip(node_attack, 0.0, 1.0)
+        attention = np.clip(attention, 0.0, 1.0)
+        value_contribution = np.maximum(value_contribution, 0.0)
+        activation = np.clip(repair_alpha, 0.0, 1.0) * sender_mask
+        drop_diagnostic = diagnostic * edge_drop
+        perturb_diagnostic = diagnostic * edge_corrupt * (1.0 - edge_drop)
+        link_attack = np.maximum(edge_drop, edge_corrupt)
+        clean_diagnostic = (1.0 - node_attack) * (1.0 - link_attack) * sender_mask
+        totals["diagnostic_count"] += float(diagnostic.sum())
+        totals["recovery_error_sum"] += float((recovery_error * diagnostic).sum())
+        totals["corrupted_error_sum"] += float((corrupted_error * diagnostic).sum())
+        totals["cosine_sum"] += float((cosine * diagnostic).sum())
+        totals["sender_count"] += float(sender_mask.sum())
+        totals["activation_mass"] += float(activation.sum())
+        totals["recoverable_activation_mass"] += float((activation * diagnostic).sum())
+        totals["drop_count"] += float(drop_diagnostic.sum())
+        totals["drop_recovery_error_sum"] += float((recovery_error * drop_diagnostic).sum())
+        totals["drop_corrupted_error_sum"] += float((corrupted_error * drop_diagnostic).sum())
+        totals["perturb_count"] += float(perturb_diagnostic.sum())
+        totals["perturb_recovery_error_sum"] += float((recovery_error * perturb_diagnostic).sum())
+        totals["perturb_corrupted_error_sum"] += float((corrupted_error * perturb_diagnostic).sum())
+        valid_receivers = (sender_mask.sum(axis=-2) > 0.0).astype(np.float64)
+        totals["receiver_count"] += float(valid_receivers.sum())
+        totals["recovery_attention_mass_sum"] += float((attention * diagnostic).sum())
+        totals["drop_attention_mass_sum"] += float((attention * drop_diagnostic).sum())
+        totals["perturb_attention_mass_sum"] += float((attention * perturb_diagnostic).sum())
+        totals["clean_attention_mass_sum"] += float((attention * clean_diagnostic).sum())
+        totals["attention_entropy_sum"] += float(
+            (-(attention * np.log(np.maximum(attention, 1e-12))).sum(axis=-2) * valid_receivers).sum()
+        )
+        totals["recovery_value_contribution_sum"] += float(
+            (value_contribution * diagnostic).sum()
+        )
+        totals["clean_count"] += float(clean_diagnostic.sum())
+        totals["clean_value_contribution_sum"] += float(
+            (value_contribution * clean_diagnostic).sum()
+        )
+        action_metrics = {
+            "recovery_content_attention_l1_per_receiver": "content_attention_l1_sum",
+            "recovery_content_action_kl": "content_action_kl_sum",
+            "recovery_content_action_flip": "content_action_flip_sum",
+            "recovery_content_comm_delta_norm": "content_comm_delta_norm_sum",
+        }
+        totals["action_diagnostic_count"] += float(valid_receivers.sum())
+        for debug_key, total_key in action_metrics.items():
+            if debug_key not in debug_dict:
+                continue
+            values = np.asarray(debug_dict[debug_key], dtype=np.float64)
+            if values.shape != valid_receivers.shape:
+                continue
+            totals[total_key] += float((values * valid_receivers).sum())
+
+    @staticmethod
+    def _vita_recovery_eval_summary(totals):
+        diagnostic_count = max(float(totals["diagnostic_count"]), 0.0)
+        sender_count = max(float(totals["sender_count"]), 0.0)
+        activation_mass = max(float(totals["activation_mass"]), 0.0)
+        drop_count = max(float(totals["drop_count"]), 0.0)
+        perturb_count = max(float(totals["perturb_count"]), 0.0)
+        receiver_count = max(float(totals["receiver_count"]), 0.0)
+        clean_count = max(float(totals["clean_count"]), 0.0)
+        action_count = max(float(totals["action_diagnostic_count"]), 0.0)
+        recovery_error = (
+            float(totals["recovery_error_sum"]) / diagnostic_count
+            if diagnostic_count > 0.0
+            else 0.0
+        )
+        corrupted_error = (
+            float(totals["corrupted_error_sum"]) / diagnostic_count
+            if diagnostic_count > 0.0
+            else 0.0
+        )
+        activation_precision = (
+            float(totals["recoverable_activation_mass"]) / activation_mass
+            if activation_mass > 0.0
+            else 0.0
+        )
+        return {
+            "eval_recovery_error": recovery_error,
+            "eval_corrupted_recovery_error": corrupted_error,
+            "eval_recovery_normalized_gain": (
+                1.0 - recovery_error / max(corrupted_error, 1e-12)
+                if diagnostic_count > 0.0
+                else 0.0
+            ),
+            "eval_recovery_cosine_similarity": (
+                float(totals["cosine_sum"]) / diagnostic_count
+                if diagnostic_count > 0.0
+                else 0.0
+            ),
+            "eval_recovery_active_ratio": (
+                activation_mass / sender_count if sender_count > 0.0 else 0.0
+            ),
+            "eval_recovery_activation_precision": activation_precision,
+            "eval_recovery_false_activation_ratio": (
+                1.0 - activation_precision if activation_mass > 0.0 else 0.0
+            ),
+            "eval_recoverable_edge_count": diagnostic_count,
+            "eval_drop_recovery_error": (
+                float(totals["drop_recovery_error_sum"]) / drop_count
+                if drop_count > 0.0 else 0.0
+            ),
+            "eval_drop_corrupted_error": (
+                float(totals["drop_corrupted_error_sum"]) / drop_count
+                if drop_count > 0.0 else 0.0
+            ),
+            "eval_drop_recoverable_edge_count": drop_count,
+            "eval_perturb_recovery_error": (
+                float(totals["perturb_recovery_error_sum"]) / perturb_count
+                if perturb_count > 0.0 else 0.0
+            ),
+            "eval_perturb_corrupted_error": (
+                float(totals["perturb_corrupted_error_sum"]) / perturb_count
+                if perturb_count > 0.0 else 0.0
+            ),
+            "eval_perturb_recoverable_edge_count": perturb_count,
+            "eval_recovery_attention_mass": (
+                float(totals["recovery_attention_mass_sum"]) / receiver_count
+                if receiver_count > 0.0 else 0.0
+            ),
+            "eval_drop_attention_mass": (
+                float(totals["drop_attention_mass_sum"]) / receiver_count
+                if receiver_count > 0.0 else 0.0
+            ),
+            "eval_perturb_attention_mass": (
+                float(totals["perturb_attention_mass_sum"]) / receiver_count
+                if receiver_count > 0.0 else 0.0
+            ),
+            "eval_clean_attention_mass": (
+                float(totals["clean_attention_mass_sum"]) / receiver_count
+                if receiver_count > 0.0 else 0.0
+            ),
+            "eval_attention_entropy": (
+                float(totals["attention_entropy_sum"]) / receiver_count
+                if receiver_count > 0.0 else 0.0
+            ),
+            "eval_recovery_value_contribution": (
+                float(totals["recovery_value_contribution_sum"]) / diagnostic_count
+                if diagnostic_count > 0.0 else 0.0
+            ),
+            "eval_clean_value_contribution": (
+                float(totals["clean_value_contribution_sum"]) / clean_count
+                if clean_count > 0.0 else 0.0
+            ),
+            "eval_recovery_content_attention_l1": (
+                float(totals["content_attention_l1_sum"]) / action_count
+                if action_count > 0.0 else 0.0
+            ),
+            "eval_recovery_content_action_kl": (
+                float(totals["content_action_kl_sum"]) / action_count
+                if action_count > 0.0 else 0.0
+            ),
+            "eval_recovery_content_action_flip_rate": (
+                float(totals["content_action_flip_sum"]) / action_count
+                if action_count > 0.0 else 0.0
+            ),
+            "eval_recovery_content_comm_delta_norm": (
+                float(totals["content_comm_delta_norm_sum"]) / action_count
+                if action_count > 0.0 else 0.0
+            ),
+        }
+
     def _vita_save_eval_debug_episode(
         self,
         debug_steps,
@@ -1299,6 +1520,35 @@ class SMACRunner(Runner):
         captured_eval_debug_won = False
         captured_eval_debug_episode = -1
         prev_enable_act_debug = False
+        eval_recovery_totals = {
+            "diagnostic_count": 0.0,
+            "recovery_error_sum": 0.0,
+            "corrupted_error_sum": 0.0,
+            "cosine_sum": 0.0,
+            "sender_count": 0.0,
+            "activation_mass": 0.0,
+            "recoverable_activation_mass": 0.0,
+            "drop_count": 0.0,
+            "drop_recovery_error_sum": 0.0,
+            "drop_corrupted_error_sum": 0.0,
+            "perturb_count": 0.0,
+            "perturb_recovery_error_sum": 0.0,
+            "perturb_corrupted_error_sum": 0.0,
+            "receiver_count": 0.0,
+            "recovery_attention_mass_sum": 0.0,
+            "drop_attention_mass_sum": 0.0,
+            "perturb_attention_mass_sum": 0.0,
+            "clean_attention_mass_sum": 0.0,
+            "attention_entropy_sum": 0.0,
+            "recovery_value_contribution_sum": 0.0,
+            "clean_count": 0.0,
+            "clean_value_contribution_sum": 0.0,
+            "action_diagnostic_count": 0.0,
+            "content_attention_l1_sum": 0.0,
+            "content_action_kl_sum": 0.0,
+            "content_action_flip_sum": 0.0,
+            "content_comm_delta_norm_sum": 0.0,
+        }
         if self._uses_neighbor_comm():
             eval_positions = np.zeros((self.n_eval_rollout_threads, self.num_agents, 2), dtype=np.float32)
             eval_alive = np.ones((self.n_eval_rollout_threads, self.num_agents), dtype=np.float32)
@@ -1431,8 +1681,13 @@ class SMACRunner(Runner):
                         )
 
                 if eval_debug_histories is not None:
+                    raw_step_debug = getattr(self.trainer.policy, "last_act_debug", {})
+                    self._vita_accumulate_recovery_eval(
+                        eval_recovery_totals,
+                        raw_step_debug,
+                    )
                     step_debug = self._vita_split_act_debug(
-                        getattr(self.trainer.policy, "last_act_debug", {}),
+                        raw_step_debug,
                         self.n_eval_rollout_threads,
                     )
                     if step_debug is not None:
@@ -1543,6 +1798,9 @@ class SMACRunner(Runner):
                         "eval_win_rate": float(eval_win_rate),
                         "eval_episode_reward": float(eval_episode_rewards.mean()) if eval_episode_rewards.size else 0.0,
                     }
+                    payload.update(
+                        self._vita_recovery_eval_summary(eval_recovery_totals)
+                    )
                     if eval_debug_path is not None:
                         payload["eval_debug_path"] = str(eval_debug_path)
                     if best_eval_debug_path is not None:
