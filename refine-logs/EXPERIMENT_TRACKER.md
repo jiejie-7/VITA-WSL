@@ -1,0 +1,98 @@
+# VITA 实验跟踪表
+
+**更新时间**：2026-07-28
+**当前主线**：最终方法重构，阶段一 shared_operator_v1 已通过
+**攻击协议**：node/link 内容攻击共享固定 L2 半径 `0.2` 的算子；edge drop `0.1` 独立；旧结果均标记为 legacy
+
+状态说明：
+
+- `DONE`：已完整跑完并核对。
+- `RUNNING`：正在运行，以最新日志为准。
+- `PARTIAL`：可作诊断，但未达到预定训练预算。
+- `CHECK`：需要进一步分析或决定是否重跑。
+- `TODO`：尚未开始。
+- `CONDITIONAL`：高优先级实验通过后再做。
+- `CUT`：已从当前主线移除。
+
+## A. 协议与实现
+
+| Run ID | 目的 | 系统/变体 | Seed | 状态 | 证据/下一步 |
+|---|---|---|---:|---|---|
+| JNL-000 | 联合攻击协议实现 | VITA/TarMAC 共用 runner | - | DONE | 已验证持续 sender attack、独立 edge drop/perturb、buffer 复用攻击 mask/delta |
+| JNL-001 | VITA 前向/反向 smoke | VITA Full | 1 | DONE | 配置映射、循环前向、PPO backward、攻击/恢复/门控梯度均已检查 |
+| JNL-002 | TarMAC 公平攻击 smoke | TarMAC | 1 | DONE | 攻击预算、通信范围、邻居数、消息维度、步数和评估频率已对齐 |
+
+## B. MMM2 主结果
+
+| Run ID | 目的 | 系统/变体 | Seed | 状态 | 结果/路径 |
+|---|---|---|---:|---|---|
+| JNL-101 | 主方法 seed1 | VITA Full Recovery V3 | 1 | DONE | 10M；max `0.96875`；tail-10 `0.815625`；AUC `0.5803`；`runs/MMM2/joint_node_link/VITA_recovery_v3/vita_mmm2_joint_node_link_recovery_v3_seed1/vita` |
+| JNL-102 | 公平显式通信 baseline | TarMAC | 1 | DONE | 10M；max `0.90625`；tail-10 `0.590625`；AUC `0.4796`；`runs/MMM2/joint_node_link/TarMAC/tarmac_mmm2_joint_node_link_n0p2_drop0p1_perturb0p1_seed1/rtarmac` |
+| JNL-103 | 主方法复现 | VITA Full Recovery V3 | 2 | TODO | 派生 YAML `seed: 2`，使用新 run 目录 |
+| JNL-104 | 主方法复现 | VITA Full Recovery V3 | 3 | TODO | 派生 YAML `seed: 3`，使用新 run 目录 |
+| JNL-105 | Baseline 复现 | TarMAC | 2 | TODO | 与 JNL-102 使用相同协议 |
+| JNL-106 | Baseline 复现 | TarMAC | 3 | TODO | 与 JNL-102 使用相同协议 |
+| JNL-107 | 主图和主表 | VITA Full vs TarMAC | 1-3 | TODO | JNL-103-106 完成后画 mean/std，并统计 tail-10、tail-20、AUC、首次非零步数 |
+
+## C. 核心消融
+
+| Run ID | 目的 | 系统/变体 | Seed | 状态 | 结果/决策门槛 |
+|---|---|---|---:|---|---|
+| JNL-201 | 验证 learned recovery | VITA w/o Message Recovery | 1 | DONE | 10M；tail-10 `0.76875` vs Full `0.815625`；tail-20 `0.771875` vs Full `0.796875`；AUC `0.5374` vs Full `0.5803`；支持学习效率和较温和的后期增益 |
+| JNL-202 | 验证持续 sender 建模 | VITA w/o Temporal Sender Reputation | 1 | TODO | **当前下一实验**；`sender_reputation_mode: instant`，不读写历史 prior；其余 node/edge trust、recovery、adaptive gate 与 Full 对齐 |
+| JNL-203 | 验证 pairwise edge 建模 | VITA w/o Edge Trust / single-level trust | 1 | TODO | JNL-202 后再定义；必须保留 node supervision 和攻击协议 |
+| JNL-204 | 验证接收者自适应 | VITA fixed/global threshold | 1 | TODO | 与 receiver-adaptive soft threshold 对比；不要把 hard top-k 混成同一个消融 |
+| JNL-205 | 排除“只是恢复更多边” | Simple imputation/reopen | 1 | CONDITIONAL | 在恢复边数量匹配下比较 learned recovery 与 zero/mean/context-only imputation |
+
+JNL-201 路径：
+
+`runs/MMM2/joint_node_link/VITA_recovery_v3/ablation/vita_mmm2_joint_node_link_recovery_v3_worecovery_seed1/vita`
+
+## D. 攻击来源拆分
+
+| Run ID | 目的 | 系统/变体 | Seed | 状态 | 配置 |
+|---|---|---|---:|---|---|
+| JNL-301 | 只验证 sender compromise | VITA Full node-only | 1 | TODO | node `0.2`；edge drop/perturb `0` |
+| JNL-302 | 只验证 link damage | VITA Full edge-only | 1 | TODO | node `0`；edge drop `0.1`；perturb `0.1` |
+| JNL-303 | Joint reference | VITA Full joint | 1 | DONE | 即 JNL-101 |
+| JNL-304 | 模块分工总结 | Full 与关键消融 | 1 | TODO | 验证时序信誉主要解决 node attack，edge trust/recovery 主要解决 link attack |
+
+## E. 控制实验与泛化
+
+| Run ID | 目的 | 系统/变体 | Seed | 状态 | 决策门槛 |
+|---|---|---|---:|---|---|
+| JNL-401 | Clean 性能控制 | VITA Full clean | 1 | TODO | 确认鲁棒模块不会破坏 clean 学习 |
+| JNL-402 | Clean baseline 控制 | TarMAC clean | 1 | TODO | 与当前 TarMAC 保持架构和训练预算一致 |
+| JNL-403 | 通信开销分析 | Full/消融/TarMAC | 1-3 | TODO | 报告候选/保留邻居、receiver keep rate 和有效边数 |
+| JNL-404 | 未见攻击强度 | VITA/TarMAC | 1-3 | CONDITIONAL | 主结果完成后改变 node/link budget 和 perturb scale |
+| JNL-405 | 未见攻击模式 | VITA/TarMAC | 1-3 | CONDITIONAL | 改变扰动方向或类型；当前 F1 接近1，因此该实验必要 |
+| JNL-406 | Stale 压力测试 | VITA/TarMAC | 1-3 | CONDITIONAL | 当前 drop+perturb 协议完成后再加 |
+| JNL-407 | 第二张 SMAC 地图 | VITA/TarMAC/可用 baseline | 1-3 | CONDITIONAL | 优先低成本 `3s5z` 或高异质 `1c3s5z` |
+| JNL-408 | 增加 SMAC 通信 baseline | 待定 | 1-3 | CONDITIONAL | 必须可稳定复现 SMAC，且攻击路径可公平对齐 |
+
+## F. 当前配置
+
+| 变体 | 配置文件 |
+|---|---|
+| VITA Full（canonical） | `configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_recovery_v3_comm9_n5.yaml` |
+| VITA Full（legacy compatibility） | `configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_v2_comm9_n5.yaml` |
+| TarMAC | `configs/smac/MMM2/joint_node_link/tarmac_mmm2_joint_node_link_v2_comm9_n5.yaml` |
+| VITA w/o Recovery | `configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_recovery_v3_worecovery_comm9_n5.yaml` |
+| VITA w/o Temporal Reputation | `configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_recovery_v3_wotemporalreputation_comm9_n5.yaml` |
+
+## G. 当前执行队列
+
+1. 阶段一 `shared_operator_v1` 已完成并通过验收。
+2. 等待用户确认是否进入阶段二。
+3. 未启动 Factor Graph、蒸馏、Recovery/Attention 改造或长时间强化学习训练。
+
+## H. 已退出当前主线的历史工作
+
+旧 observation/mixed-noise、MAPPO critic attack、VIB/PETR、CommFormer、MAGIC 和协议修正前的 joint attack 结果仍保留在磁盘上，但不属于当前实验队列。不要删除，也不要与当前结果混合统计；只有用户明确要求时才重新启用。
+
+## I. 最终方法重构
+
+| Run ID | 目的 | 配置/工具 | 状态 | 结果 |
+|---|---|---|---|---|
+| JNL-R001 | 无识别捷径的同分布节点-链路攻击协议 | `vita_mmm2_joint_node_link_shared_operator_v1_comm9_n5.yaml` + `diagnose_shared_attack_protocol.py` | DONE | attacked-message AUROC `0.50014 +/- 0.00020`、Accuracy `0.49935 +/- 0.00073`；residual AUROC `0.50893 +/- 0.00353`、Accuracy `0.50037 +/- 0.00167`；node/link L2 均值 `0.20000005`、差值 `0`；测试 `50/50` 通过 |
+| JNL-R002 | 阶段二持久-瞬时归因 | 未创建 | WAIT | 仅在用户确认后开始；当前没有实现或训练 |

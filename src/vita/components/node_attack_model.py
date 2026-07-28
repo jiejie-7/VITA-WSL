@@ -5,6 +5,12 @@ from typing import Dict
 import torch
 import torch.nn as nn
 
+from .shared_message_attack import (
+    SHARED_ATTACK_PROTOCOL,
+    apply_norm_bounded_attack,
+    validate_shared_attack_config,
+)
+
 
 class NodeAttackModel(nn.Module):
     """Apply a bounded corruption to externally selected sender nodes.
@@ -20,13 +26,21 @@ class NodeAttackModel(nn.Module):
         enable: bool = False,
         attack_budget: float = 0.0,
         perturb_scale: float = 0.25,
+        joint_attack_protocol: str = "legacy",
+        shared_attack_operator: str = "norm_bounded_random",
+        shared_attack_epsilon: float = 0.25,
     ) -> None:
         super().__init__()
         self.enable = bool(enable)
         self.attack_budget = float(max(0.0, min(1.0, attack_budget)))
         self.perturb_scale = float(max(0.0, perturb_scale))
 
+        self.joint_attack_protocol, self.shared_attack_operator = validate_shared_attack_config(
+            joint_attack_protocol, shared_attack_operator
+        )
+        self.shared_attack_epsilon = float(max(0.0, shared_attack_epsilon))
     @staticmethod
+
     def _bounded_direction(feat: torch.Tensor) -> torch.Tensor:
         """Return a deterministic direction that changes feature semantics.
 
@@ -52,6 +66,7 @@ class NodeAttackModel(nn.Module):
         attack_mask: torch.Tensor | None = None,
         *,
         training: bool = False,
+        perturb_direction: torch.Tensor | None = None,
     ) -> Dict[str, torch.Tensor]:
         zero_score = torch.zeros(
             sender_feat.size(0),
@@ -71,10 +86,22 @@ class NodeAttackModel(nn.Module):
         del training
         attack_mask = torch.nan_to_num(attack_mask.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
         attack_mask = attack_mask * sender_mask
-        feat_norm = sender_feat.detach().norm(p=2, dim=-1, keepdim=True).clamp_min(1e-3)
-        direction = self._bounded_direction(sender_feat)
-        delta_feat = self.perturb_scale * feat_norm * direction * attack_mask
-        attacked_feat = sender_feat + delta_feat
+        if self.joint_attack_protocol == SHARED_ATTACK_PROTOCOL:
+            if perturb_direction is None:
+                raise ValueError(
+                    "shared_operator_v1 node attacks require an external perturb_direction"
+                )
+            attacked_feat, delta_feat = apply_norm_bounded_attack(
+                sender_feat,
+                attack_mask,
+                perturb_direction,
+                self.shared_attack_epsilon,
+            )
+        else:
+            feat_norm = sender_feat.detach().norm(p=2, dim=-1, keepdim=True).clamp_min(1e-3)
+            direction = self._bounded_direction(sender_feat)
+            delta_feat = self.perturb_scale * feat_norm * direction * attack_mask
+            attacked_feat = sender_feat + delta_feat
         attacked_feat = attacked_feat * sender_mask + sender_feat * (1.0 - sender_mask)
         return {
             "attack_score": attack_mask,

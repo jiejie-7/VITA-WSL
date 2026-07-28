@@ -387,6 +387,14 @@ def get_config():
                         help="Perturbation strength for internal edge attacks.")
     parser.add_argument("--vita_edge_attack_relative_perturb", action="store_true", default=False,
                         help="Scale edge perturbations relative to each message L2 norm.")
+    parser.add_argument("--vita_joint_attack_protocol", type=str, default="legacy",
+                        choices=["legacy", "shared_operator_v1"],
+                        help="Joint node-link content attack protocol.")
+    parser.add_argument("--vita_shared_attack_operator", type=str, default="norm_bounded_random",
+                        choices=["norm_bounded_random"],
+                        help="Shared content corruption operator for shortcut-free attacks.")
+    parser.add_argument("--vita_shared_attack_epsilon", type=float, default=0.25,
+                        help="Fixed L2 radius shared by node and link content attacks.")
     parser.add_argument("--vita_enable_dynamic_topk", action="store_true", default=False,
                         help="Enable receiver-adaptive dynamic top-k communication selection.")
     parser.add_argument("--vita_dynamic_topk_min_k", type=int, default=1,

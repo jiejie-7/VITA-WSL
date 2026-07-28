@@ -5,6 +5,12 @@ from typing import Dict
 import torch
 import torch.nn as nn
 
+from .shared_message_attack import (
+    SHARED_ATTACK_PROTOCOL,
+    apply_norm_bounded_attack,
+    validate_shared_attack_config,
+)
+
 
 class EdgeAttackModel(nn.Module):
     """Apply externally sampled drop/stale/content attacks to communication edges."""
@@ -18,6 +24,9 @@ class EdgeAttackModel(nn.Module):
         perturb_budget: float = 0.0,
         perturb_scale: float = 0.25,
         relative_perturb: bool = False,
+        joint_attack_protocol: str = "legacy",
+        shared_attack_operator: str = "norm_bounded_random",
+        shared_attack_epsilon: float = 0.25,
     ) -> None:
         super().__init__()
         self.enable = bool(enable)
@@ -27,6 +36,10 @@ class EdgeAttackModel(nn.Module):
         self.perturb_scale = float(max(0.0, perturb_scale))
         self.relative_perturb = bool(relative_perturb)
 
+        self.joint_attack_protocol, self.shared_attack_operator = validate_shared_attack_config(
+            joint_attack_protocol, shared_attack_operator
+        )
+        self.shared_attack_epsilon = float(max(0.0, shared_attack_epsilon))
     @staticmethod
     def _bounded_delta(messages: torch.Tensor, scale: float) -> torch.Tensor:
         raw = torch.roll(messages, shifts=1, dims=-1) - messages
@@ -79,26 +92,40 @@ class EdgeAttackModel(nn.Module):
         stale_mask = self._clean_mask(stale_mask, zero_edge) * valid * (1.0 - drop_mask)
         perturb_mask = self._clean_mask(perturb_mask, zero_edge) * valid * (1.0 - drop_mask) * (1.0 - stale_mask)
 
-        if perturb_delta is None:
-            delta_msg = self._bounded_delta(sender_messages, self.perturb_scale)
+        if self.joint_attack_protocol == SHARED_ATTACK_PROTOCOL:
+            if perturb_delta is None:
+                if bool((perturb_mask > 0.0).any()):
+                    raise ValueError(
+                        "shared_operator_v1 edge attacks require an external perturb_direction"
+                    )
+                perturb_delta = torch.zeros_like(sender_messages)
+            attacked_content, delta_msg = apply_norm_bounded_attack(
+                sender_messages,
+                perturb_mask,
+                perturb_delta,
+                self.shared_attack_epsilon,
+            )
         else:
-            if perturb_delta.shape != sender_messages.shape:
-                raise ValueError(
-                    f"perturb_delta shape {tuple(perturb_delta.shape)} does not match messages "
-                    f"{tuple(sender_messages.shape)}"
-                )
-            delta_msg = torch.nan_to_num(perturb_delta, nan=0.0, posinf=0.0, neginf=0.0)
-            if self.relative_perturb:
-                direction = delta_msg / delta_msg.norm(
-                    p=2, dim=-1, keepdim=True
-                ).clamp_min(1e-6)
-                message_norm = sender_messages.detach().norm(
-                    p=2, dim=-1, keepdim=True
-                ).clamp_min(1e-3)
-                delta_msg = self.perturb_scale * message_norm * direction
-        delta_msg = delta_msg * perturb_mask
-
-        attacked_messages = sender_messages + delta_msg
+            if perturb_delta is None:
+                delta_msg = self._bounded_delta(sender_messages, self.perturb_scale)
+            else:
+                if perturb_delta.shape != sender_messages.shape:
+                    raise ValueError(
+                        f"perturb_delta shape {tuple(perturb_delta.shape)} does not match messages "
+                        f"{tuple(sender_messages.shape)}"
+                    )
+                delta_msg = torch.nan_to_num(perturb_delta, nan=0.0, posinf=0.0, neginf=0.0)
+                if self.relative_perturb:
+                    direction = delta_msg / delta_msg.norm(
+                        p=2, dim=-1, keepdim=True
+                    ).clamp_min(1e-6)
+                    message_norm = sender_messages.detach().norm(
+                        p=2, dim=-1, keepdim=True
+                    ).clamp_min(1e-3)
+                    delta_msg = self.perturb_scale * message_norm * direction
+            delta_msg = delta_msg * perturb_mask
+            attacked_content = sender_messages + delta_msg
+        attacked_messages = attacked_content
         attacked_messages = attacked_messages * (1.0 - stale_mask) + stale_messages * stale_mask
         attacked_messages = attacked_messages * (1.0 - drop_mask)
         attacked_mask = recv_mask * (1.0 - drop_mask)

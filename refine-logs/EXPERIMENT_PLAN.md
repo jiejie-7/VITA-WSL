@@ -1,0 +1,447 @@
+# VITA 当前实验计划
+
+**更新时间**：2026-07-28
+**项目路径**：`/home/jiejie/VITA`
+**当前主场景**：SMAC `MMM2`
+**当前论文方向**：联合节点—链路攻击下的鲁棒显式通信
+
+## 一、新线程首先需要知道的内容
+
+本文件是当前方法、攻击协议、论文主张和实验决策规则的准确信息源；`EXPERIMENT_TRACKER.md` 是实时运行状态和结果的准确信息源。旧的观测噪声、critic 信息攻击、VIB consistency、PETR、CommFormer 调试和 MAGIC 调参均已退出当前主线，不应继续据此安排实验。
+
+当前研究问题是：
+
+> 在显式多智能体通信中，接收者如何区分“发送者长期被攻陷”和“某次通信链路瞬时受损”，进而抑制恶意信息，同时恢复可信发送者在传输中损坏的有用消息？
+
+当前 VITA 方法由四部分组成：
+
+```text
+时序节点信誉
+  + 接收者相关的边信任
+  + 信任条件消息恢复
+  + 接收者自适应软门控
+```
+
+当前主配置明确关闭：观测噪声、critic attack、stale、VIB/KL、VIB consistency、PETR、counterfactual utility、固定 top-k 和 dynamic top-k。
+
+## 二、当前联合节点—链路攻击协议
+
+所有主结果必须使用以下协议。2026-07-11 之前的旧 joint attack 结果只能作为历史开发结果，不能混入当前均值。
+
+### 2.1 节点攻击
+
+- 每个 episode 开始时，在智能体身份空间选择约 `20%` 的 sender 作为受攻击节点。
+- 被选中的 sender 在整个 episode 内持续受攻击。
+- 同一受攻击 sender 的所有出边共享相同 node 标签。
+- 攻击施加在 sender 发出的 128 维通信表征上，相对扰动尺度为 `0.2`。
+- 它模拟发送者通信模块或消息源被攻陷，不是原始 observation noise。
+
+### 2.2 链路攻击
+
+- 在有效有向通信边上独立采样链路攻击。
+- `10%` 的有效边发生丢包。
+- 在剩余可达边中，再有 `10%` 发生消息内容扰动，相对扰动尺度为 `0.2`。
+- 当前 `stale=0`。
+- 正常 sender 的链路可能受攻击；受攻击 sender 的出边也可能再次受到链路攻击。
+
+### 2.3 公平性语义
+
+- 攻击 mask 和 delta 由 runner 采样并写入 buffer。
+- rollout 和 PPO update 复用同一份攻击，不允许优化时重新抽样。
+- VITA 与 TarMAC 使用同一个 runner 侧攻击协议。
+- VITA 攻击其 128 维 outgoing communication representation；TarMAC 攻击其 128 维 outgoing communication hidden state。这是在保留各自架构的前提下最接近的语义对齐。
+
+### 2.4 固定攻击参数
+
+```yaml
+enable_node_attack: true
+node_attack_budget: 0.2
+node_attack_perturb_scale: 0.2
+
+enable_edge_attack: true
+edge_attack_drop_budget: 0.1
+edge_attack_stale_budget: 0.0
+edge_attack_perturb_budget: 0.1
+edge_attack_perturb_scale: 0.2
+edge_attack_relative_perturb: true
+```
+
+## 三、当前 VITA 方法
+
+### 3.1 完整前向流程
+
+```text
+邻居上下文
+  -> 128维通信表征
+  -> 持续节点攻击
+  -> 逐边丢包或内容扰动
+  -> 时序节点信誉
+  -> 初步边信任与最终边信任
+  -> 信任条件消息恢复
+  -> 接收者自适应软阈值
+  -> Trust-biased attention 聚合
+  -> 与接收者自身特征做残差融合
+  -> 动作策略
+```
+
+### 3.2 时序节点信誉
+
+- 每个接收者为每个 sender 保存一个按身份对齐的攻击风险概率。
+- 上一时刻的 posterior 先经过“攻击持续/新攻击发生”的状态转移，形成当前 prior。
+- 当前 sender 消息产生新的节点证据，用于更新 prior。
+- 初步 edge attack 预测会降低可疑链路上消息对节点信誉的影响。
+- 消息丢失时不把责任直接归给 sender，而是保留时序 prior。
+
+它解决的是慢时间尺度问题：sender 是否持续被攻陷。
+
+### 3.3 节点与边的双层信任
+
+- Node trust 判断 sender 长期是否被攻陷。
+- Edge trust 判断这一次 `sender -> receiver` 传输是否受损。
+- Preliminary edge head 用于保护节点信誉，避免一次链路故障污染长期信誉。
+- Final edge head 为消息恢复和门控提供当前边风险。
+- 训练时使用攻击模拟器产生的 node/edge 标签做辅助监督；评估时的信任决策使用模型预测风险，不直接读取攻击标签。
+
+### 3.4 信任条件消息恢复
+
+- 只有在“sender 可信、链路疑似受损”时才尝试恢复。
+- 其他可信邻居消息形成 leave-one-out consensus。
+- 没有可信共识时，使用接收者自身上下文作为恢复参考。
+- 高风险 sender 的消息直接隔离，不尝试把恶意内容还原成正常消息。
+- 恢复网络同时输出修复消息和修复置信度。
+- 恢复损失只监督“正常 sender + 受攻击链路”的样本。
+
+### 3.5 接收者自适应软门控
+
+- 当前不使用固定 top-k。
+- 每个接收者根据自身特征、邻居可靠性均值/方差和邻居密度预测自己的阈值。
+- 每条入边得到连续权重，而不是简单保留或删除。
+- 当前不强制固定通信保留率，`receiver_threshold_keep_weight=0`。
+- PETR 已关闭，因此显式 self-uncertainty 输入为常数；当前自适应性来自 receiver context 和邻居得分分布。
+
+### 3.6 当前不参与主方法的模块
+
+| 模块 | 状态 | 原因 |
+|---|---|---|
+| VIB/KL | 关闭，`bypass_vib=true` | 不属于当前 source-aware defense 主张 |
+| VIB consistency | 关闭 | 旧观测噪声主线已退出 |
+| PETR/belief router | 关闭 | 当前不攻击 receiver 自身观测 |
+| Counterfactual utility | 关闭 | 计算重且不是当前核心机制 |
+| 固定 hard top-k | 关闭 | 已改为接收者自适应软阈值 |
+| Dynamic top-k | 关闭 | 当前预测连续阈值，不预测离散 k |
+| Observation noise | 关闭 | 当前攻击 outgoing communication representation |
+| Critic-side attack | 关闭 | 聚焦 agent-agent 显式通信 |
+| Stale attack | 关闭 | 后续压力测试再考虑 |
+
+## 四、论文需要验证的主张
+
+### C1：Source-aware defense 能提升联合攻击下的鲁棒性
+
+在完全相同的 joint node-link 协议下，VITA 应在学习效率、后期胜率和稳定性上优于显式通信 baseline。
+
+最低证据：
+
+- MMM2 上 VITA 与 TarMAC 至少各 3 seeds。
+- 绘制 mean ± std 曲线。
+- 报告 tail-10、tail-20、AUC、首次非零胜率。
+- 训练步数、评估频率、评估局数、通信范围和最大邻居数一致。
+
+### C2：区分节点攻击和链路攻击是必要的
+
+最低证据：
+
+- Full vs `w/o temporal sender reputation`。
+- Full vs `w/o message recovery`。
+- Full vs `w/o edge trust` 或 single-level trust。
+- 如果自适应门控作为贡献，必须比较 fixed/global threshold。
+- 补 node-only、edge-only、joint attack 机制实验。
+
+### 必须排除的替代解释
+
+- VITA 只是保留了更多消息。
+- Recovery 只是重新打开丢包边，恢复内容本身并不准确。
+- 当前接近 1 的 F1 只是因为攻击模式过于容易。
+- Seed1 是偶然的好结果。
+- TarMAC 实际承受了更强或不同语义的攻击。
+
+## 五、冻结的 MMM2 训练设置
+
+| 设置 | 数值 |
+|---|---:|
+| 地图 | `MMM2` |
+| 难度 | `7` |
+| 并行环境 | `8` |
+| Episode length | `400` |
+| 总环境步数 | `10,000,000` |
+| Updates | `3125` |
+| Hidden/message dim | `128` |
+| 通信范围 | `9` |
+| 最大候选邻居 | `5` |
+| Actor/critic learning rate | `5e-4` |
+| PPO epochs | `5` |
+| Mini-batches | `2` |
+| 评估间隔 | `25 updates` |
+| 每次评估局数 | `32` |
+| 当前目标 seeds | `3` |
+
+当前配置：
+
+- VITA Full（canonical）：`configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_recovery_v3_comm9_n5.yaml`
+- VITA Full（legacy compatibility）：`configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_v2_comm9_n5.yaml`
+- TarMAC：`configs/smac/MMM2/joint_node_link/tarmac_mmm2_joint_node_link_v2_comm9_n5.yaml`
+- VITA w/o Recovery：`configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_recovery_v3_worecovery_comm9_n5.yaml`
+
+## 六、当前结果
+
+### 6.1 VITA Full seed1 vs TarMAC seed1
+
+| 指标 | VITA Full | TarMAC |
+|---|---:|---:|
+| 完成步数 | 10.0M | 10.0M |
+| 首次非零评估 | 0.1632M | 0.4832M |
+| 最高胜率 | 96.875% | 90.625% |
+| 最后一次评估 | 71.875% | 50.000% |
+| Tail-10 mean | 81.5625% | 59.0625% |
+| Tail-20 mean | 79.6875% | 64.0625% |
+| 最高10点移动均值 | 84.0625% | 69.3750% |
+| Normalized AUC | 0.5803 | 0.4796 |
+
+Seed1 支持 VITA 在学习效率和后期稳定性上优于 TarMAC，但尚不能替代多 seed 结论。
+
+结果路径：
+
+- `runs/MMM2/joint_node_link/VITA_recovery_v3/vita_mmm2_joint_node_link_recovery_v3_seed1/vita`
+- `runs/MMM2/joint_node_link/TarMAC/tarmac_mmm2_joint_node_link_n0p2_drop0p1_perturb0p1_seed1/rtarmac`
+
+### 6.2 VITA Full 机制指标
+
+后期训练均值约为：
+
+| 指标 | 数值 | 含义 |
+|---|---:|---|
+| Node attack F1 | 0.9975 | 能区分受攻击 sender 和正常 sender |
+| Received-edge corruption F1 | 1.0000 | 能区分扰动边和正常可达边 |
+| 受攻击节点 posterior | 0.9687 | 对受攻击 sender 输出高风险 |
+| 正常节点 posterior | 0.0046 | 对正常 sender 输出低风险 |
+| Clean message keep ratio | 0.9833 | 大部分干净通信被保留 |
+| Attacked-node keep ratio | 0.0313 | 被攻陷 sender 被强烈抑制 |
+| Attacked-edge final keep ratio | 0.8082 | 经恢复后重新利用大量受损链路消息 |
+| Recovery activation on drops | 0.8017 | 多数可恢复丢包触发恢复 |
+| Raw recovery error | 约 `7.6e-5` | 当前训练协议中的重建误差较小 |
+
+指标解释注意事项：
+
+- Full 中 `attacked_edge_keep_ratio` 较高是预期现象，因为可信 sender 的链路损坏应在恢复后重新使用，并不表示边过滤失效。
+- `recovered_drop_ratio` 表示丢包上的恢复激活程度，不等于“完美恢复率”。
+- F1 接近 1 既是正结果，也提示当前攻击可能容易识别；后续必须做 unseen attack 测试。
+
+### 6.3 w/o Message Recovery seed1
+
+该实验已完整运行到 `3125 updates / 10M steps`，未发现异常。
+
+完整10M结果：
+
+| 指标 | Full | w/o Recovery |
+|---|---:|---:|
+| Tail-10 mean | 81.5625% | 76.8750% |
+| Tail-20 mean | 79.6875% | 77.1875% |
+| 最高胜率 | 96.875% | 93.750% |
+| Normalized AUC | 0.5803 | 0.5374 |
+
+当前判断：
+
+- Recovery 的学习效率优势较明显，AUC 提高约 `0.043`。
+- Tail-10 提高约 `4.69` 个百分点，Tail-20 提高约 `2.50` 个百分点。
+- 现有 seed1 证据同时支持学习效率和后期表现增益，但最终胜率增益小于前期增益。
+- 在完成并补 seed 前，不能把 Full 的全部优势归因于 Recovery。
+
+结果路径：
+
+- `runs/MMM2/joint_node_link/VITA_recovery_v3/ablation/vita_mmm2_joint_node_link_recovery_v3_worecovery_seed1/vita`
+
+## 七、必须完成的实验块
+
+### A. 主结果多 seed
+
+- VITA Full seed1-3。
+- TarMAC seed1-3。
+- 输出 mean ± std 曲线及 tail/AUC 表格。
+
+### B. 核心机制消融
+
+执行顺序：
+
+1. `w/o Temporal Sender Reputation seed1`。
+2. `w/o Edge Trust` 或 single-level trust seed1。
+3. `w/o Edge Trust` 或 single-level trust seed1。
+4. Fixed/global threshold vs receiver-adaptive threshold seed1。
+
+要求：必须同时看到策略表现和机制指标变化；只有 F1 变化不足以证明模块提升了决策性能。
+
+### C. 攻击来源拆分
+
+- Node-only：node `0.2`，edge drop/perturb `0`。
+- Edge-only：node `0`，edge drop `0.1`，perturb `0.1`。
+- Joint：node `0.2`，edge drop `0.1`，perturb `0.1`。
+
+目标是验证时序信誉主要解决 node attack，edge trust/recovery 主要解决 link attack。
+
+### D. Clean 和通信开销控制
+
+- 先跑 VITA 与 TarMAC clean seed1，确认鲁棒模块不会破坏 clean 学习。
+- 报告候选邻居、保留邻居、receiver keep rate 和有效通信边。
+- 在声称 learned recovery 必要之前，补一个简单 zero/mean/context-only imputation 对照，并匹配重新开放的边数量。
+
+### E. 泛化与压力测试
+
+在 A-C 通过后再做：
+
+- 更强/更弱的 node/link budget。
+- 未见过的扰动尺度和扰动方向。
+- Stale attack。
+- 第二张 SMAC 地图，优先低成本 `3s5z` 或高异质 `1c3s5z`。
+- 再补一个能够可靠复现且攻击语义可对齐的 SMAC 通信 baseline。
+
+## 八、当前执行顺序
+
+阶段一已完成并通过无捷径诊断。旧实验队列暂时冻结；在用户确认前不进入阶段二，也不启动强化学习训练。
+
+## 九、常用运行环境
+
+```bash
+cd /home/jiejie/VITA
+export SC2PATH=/home/jiejie/StarCraftII
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
+```
+
+运行模板：
+
+```bash
+PYTHONPATH=$(pwd) torchrun --nproc_per_node=1 --master_port=<FREE_PORT> \
+  src/main.py \
+  --config <CONFIG_PATH> \
+  --log-dir <RUN_DIR>
+```
+
+注意：`src/main.py` 不接受 `--seed` 参数，seed 必须写在 YAML 中。
+
+### 9.1 当前下一实验：JNL-202
+
+JNL-202 固定使用 `model.sender_reputation_mode: instant`：不读取或更新历史 sender prior，
+但保留即时 node evidence、preliminary-edge 证据降权、final edge trust、message recovery
+和 receiver-adaptive gate。除该模式外，`trust_reliability_mix: 0.8` 等核心超参数
+均与 Full 保持一致。
+
+```bash
+cd /home/jiejie/VITA
+export SC2PATH=/home/jiejie/StarCraftII
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
+
+PYTHONPATH=$(pwd) torchrun --nproc_per_node=1 --master_port=29504 \
+  src/main.py \
+  --config configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_recovery_v3_wotemporalreputation_comm9_n5.yaml \
+  --log-dir runs/MMM2/joint_node_link/VITA_recovery_v3/ablation/vita_mmm2_joint_node_link_recovery_v3_wotemporalreputation_seed1
+```
+
+### 9.2 VITA Full 命令模板
+
+后续 seed2/3 必须先派生 seed-specific YAML 并修改其中的 `seed`，然后使用新的 run 目录：
+
+```bash
+PYTHONPATH=$(pwd) torchrun --nproc_per_node=1 --master_port=<FREE_PORT> \
+  src/main.py \
+  --config <VITA_FULL_SEED_CONFIG> \
+  --log-dir runs/MMM2/joint_node_link/VITA_recovery_v3/vita_mmm2_joint_node_link_recovery_v3_seed<SEED>
+```
+
+Canonical Full 配置：
+
+`configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_recovery_v3_comm9_n5.yaml`
+
+### 9.3 TarMAC 命令模板
+
+```bash
+PYTHONPATH=$(pwd) torchrun --nproc_per_node=1 --master_port=<FREE_PORT> \
+  src/main.py \
+  --config <TARMAC_SEED_CONFIG> \
+  --log-dir runs/MMM2/joint_node_link/TarMAC/tarmac_mmm2_joint_node_link_n0p2_drop0p1_perturb0p1_seed<SEED>
+```
+
+Canonical TarMAC 配置：
+
+`configs/smac/MMM2/joint_node_link/tarmac_mmm2_joint_node_link_v2_comm9_n5.yaml`
+
+禁止复用或覆盖已经完成的 seed1 run 目录。
+
+## 十、新线程工作规则
+
+- 开始工作前先读本文件和 `EXPERIMENT_TRACKER.md`；方法与决策以 Plan 为准，实时状态以 Tracker 和最新日志为准。
+- 不要自行恢复 observation-noise/VIB/PETR 旧主线。
+- 不要把协议修正前的结果与当前结果混合统计。
+- 不要覆盖已有 run 目录。
+- 未经明确要求不要自动启动训练。
+- 当前 git 工作区可能有用户改动，不要使用 `git restore/reset/checkout`。
+- 分析结果时必须检查是否跑完，并按相同步数比较 raw point、tail mean 和 AUC。
+
+## 十一、最终方法重构：阶段一无捷径攻击协议
+
+本节自 2026-07-28 起优先于前文旧协议和旧执行队列。旧 Full 与历史结果保留为 legacy baseline，不得与新协议结果直接合并统计。
+
+### 11.1 原协议中的来源捷径
+
+- 节点内容攻击使用由消息循环置换得到的确定性方向，链路内容攻击使用 Runner 采样的各向同性高斯方向。
+- 节点与链路攻击分别经过不同实现，并使用不同的扰动尺度和范数语义；链路路径还可再次执行相对范数缩放。
+- 因而单帧模型可能根据扰动形状或范数判断来源，而不是利用“节点持续且影响同一 sender 所有出边、链路瞬时且按边独立”的结构差异。
+
+### 11.2 `shared_operator_v1`
+
+统一算子为：
+
+```text
+direction = xi / (||xi||_2 + 1e-6)
+T(m, xi, epsilon) = m + epsilon * direction
+```
+
+节点和链路内容攻击都调用 `src/vita/components/shared_message_attack.py` 中的同一函数，`xi` 均来自标准高斯分布，固定 `epsilon=0.2`，作用于绕过 VIB 后的 128 维消息空间。
+
+实际数据流：
+
+```text
+clean sender message
+  -> episode 内持续的 sender mask
+  -> 每个 sender/时刻采样一个方向并共享给全部有效出边
+  -> receiver-sender 边展开
+  -> 每条边/每个时刻独立采样链路方向
+  -> 可叠加同一攻击算子
+  -> 独立 edge_drop_mask 执行丢包
+```
+
+Runner 与 Buffer 保存重放所需的 mask 和扰动方向，不保存完整 clean/attacked message。旧配置未声明新协议时默认 `legacy`，行为保持兼容。
+
+阶段一配置：
+
+`configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_shared_operator_v1_comm9_n5.yaml`
+
+### 11.3 诊断与验收
+
+诊断命令：
+
+```bash
+PYTHONPATH=/home/jiejie/VITA:/home/jiejie/VITA/external/on-policy \
+  /home/jiejie/miniconda3/envs/vita/bin/python \
+  tools/diagnose_shared_attack_protocol.py \
+  --output /tmp/vita_shared_attack_probe.json
+```
+
+使用 6000 组配对 clean message、128 维、probe seeds `1/2/3`。按基础 clean message 划分训练/测试，比较 node-only 与 link-only，不混入双重攻击样本。
+
+- attacked message：AUROC `0.50014 +/- 0.00020`，Accuracy `0.49935 +/- 0.00073`。
+- attack residual：AUROC `0.50893 +/- 0.00353`，Accuracy `0.50037 +/- 0.00167`。
+- node/link 扰动 L2 均值均为 `0.20000005`，P10/P50/P90 均约为 `0.2`，均值相对差为 `0`。
+- 定向测试 `12/12` 通过；全套测试 `50/50` 通过；新 YAML 到 SMAC 参数解析和 VITA Policy 构造 smoke 通过；`py_compile` 与 `git diff --check` 通过。
+
+阶段一满足平均 AUROC `0.45-0.55`、Accuracy 接近 `50%`、扰动范数无系统差异的验收条件。阶段二的教师、学生、因子滤波、Recovery 和 Attention 改造均未开始，等待用户确认。

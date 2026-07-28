@@ -88,6 +88,9 @@ class VITAAgentConfig:
     edge_attack_perturb_budget: float = 0.0
     edge_attack_perturb_scale: float = 0.25
     edge_attack_relative_perturb: bool = False
+    joint_attack_protocol: str = "legacy"
+    shared_attack_operator: str = "norm_bounded_random"
+    shared_attack_epsilon: float = 0.25
     enable_dynamic_topk: bool = False
     dynamic_topk_min_k: int = 1
     dynamic_topk_max_k: int = 3
@@ -154,6 +157,11 @@ class VITAAgent(torch.nn.Module):
             raise ValueError(
                 "Risk-constrained routing uses the canonical single-threshold gate."
             )
+        if cfg.joint_attack_protocol == "shared_operator_v1" and not cfg.bypass_vib:
+            raise ValueError(
+                "shared_operator_v1 requires bypass_vib so node and link attacks act "
+                "in the same message space."
+            )
         self.actor_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
         self.critic_encoder = FeatureEncoder(cfg.state_dim, cfg.hidden_dim)
         self.comm_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
@@ -177,6 +185,9 @@ class VITAAgent(torch.nn.Module):
             enable=cfg.enable_node_attack,
             attack_budget=cfg.node_attack_budget,
             perturb_scale=cfg.node_attack_perturb_scale,
+            joint_attack_protocol=cfg.joint_attack_protocol,
+            shared_attack_operator=cfg.shared_attack_operator,
+            shared_attack_epsilon=cfg.shared_attack_epsilon,
         )
         self.edge_attacker = EdgeAttackModel(
             enable=cfg.enable_edge_attack,
@@ -185,6 +196,9 @@ class VITAAgent(torch.nn.Module):
             perturb_budget=cfg.edge_attack_perturb_budget,
             perturb_scale=cfg.edge_attack_perturb_scale,
             relative_perturb=cfg.edge_attack_relative_perturb,
+            joint_attack_protocol=cfg.joint_attack_protocol,
+            shared_attack_operator=cfg.shared_attack_operator,
+            shared_attack_epsilon=cfg.shared_attack_epsilon,
         )
         self.dynamic_topk_router = DynamicTopKRouter(
             cfg.hidden_dim,
@@ -1145,6 +1159,7 @@ class VITAAgent(torch.nn.Module):
         *,
         deterministic: bool,
         training: bool,
+        node_attack_direction: torch.Tensor | None = None,
         collect_debug: bool = False,
     ) -> Dict[str, torch.Tensor]:
         if (not self.comm_enabled) or (self.comm_strength <= 0.0):
@@ -1309,6 +1324,7 @@ class VITAAgent(torch.nn.Module):
             neighbor_feat_clean,
             sender_mask,
             attack_mask=external_node_attack_mask,
+            perturb_direction=node_attack_direction,
             training=training,
         )
         neighbor_feat = node_attack_out["attacked_feat"]
@@ -2097,6 +2113,7 @@ class VITAAgent(torch.nn.Module):
         rnn_states_critic: torch.Tensor,
         masks: torch.Tensor,
         avail_actions: torch.Tensor | None,
+        node_attack_direction: torch.Tensor | None = None,
         deterministic: bool = False,
         return_debug: bool = False,
     ) -> Dict[str, torch.Tensor]:
@@ -2123,6 +2140,7 @@ class VITAAgent(torch.nn.Module):
             deterministic=bool(deterministic) or bool(self.cfg.vib_deterministic),
             training=False,
             collect_debug=return_debug,
+            node_attack_direction=node_attack_direction,
         )
 
         fused, belief_debug = self._belief_route(self_feat, comm_out["comm_feat"], comm_out, belief_out)
@@ -2199,6 +2217,7 @@ class VITAAgent(torch.nn.Module):
         rnn_states_critic: torch.Tensor,
         masks: torch.Tensor,
         avail_actions: torch.Tensor | None,
+        node_attack_direction: torch.Tensor | None = None,
     ) -> Dict[str, torch.Tensor]:
         self_feat, next_actor = self.actor_encoder(obs_seq, rnn_states_actor.unsqueeze(0), masks)
         belief_out = self._compute_belief_prior(
@@ -2220,6 +2239,7 @@ class VITAAgent(torch.nn.Module):
             avail_actions=avail_actions,
             receiver_context=receiver_context,
             receiver_self_conf=belief_out["self_conf"],
+            node_attack_direction=node_attack_direction,
             deterministic=bool(self.cfg.vib_deterministic),
             training=True,
         )
