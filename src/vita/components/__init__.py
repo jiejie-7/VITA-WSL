@@ -8,6 +8,10 @@ from .dynamic_topk_router import DynamicTopKRouter
 from .receiver_threshold_router import ReceiverThresholdRouter
 from .temporal_sender_reputation import TemporalSenderReputation
 from .trust_conditioned_message_recovery import TrustConditionedMessageRecovery
+from .persistent_transient_factor_graph import (
+    PersistentTransientFactorGraph,
+    PersistentTransientFactorGraphConfig,
+)
 
 __all__ = [
     "FeatureEncoder",
@@ -20,4 +24,6 @@ __all__ = [
     "ReceiverThresholdRouter",
     "TemporalSenderReputation",
     "TrustConditionedMessageRecovery",
+    "PersistentTransientFactorGraph",
+    "PersistentTransientFactorGraphConfig",
 ]

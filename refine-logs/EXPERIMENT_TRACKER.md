@@ -1,7 +1,7 @@
 # VITA 实验跟踪表
 
 **更新时间**：2026-07-28
-**当前主线**：最终方法重构，阶段一 shared_operator_v1 已通过
+**当前主线**：最终方法重构，阶段二持久-瞬时结构归因已通过
 **攻击协议**：node/link 内容攻击共享固定 L2 半径 `0.2` 的算子；edge drop `0.1` 独立；旧结果均标记为 legacy
 
 状态说明：
@@ -83,8 +83,8 @@ JNL-201 路径：
 ## G. 当前执行队列
 
 1. 阶段一 `shared_operator_v1` 已完成并通过验收。
-2. 等待用户确认是否进入阶段二。
-3. 未启动 Factor Graph、蒸馏、Recovery/Attention 改造或长时间强化学习训练。
+2. 阶段二 `PersistentTransientFactorGraph` 离线结构可辨识性诊断已完成并通过验收。
+3. 等待用户确认是否进入阶段三本地学生蒸馏；尚未修改 Recovery/Attention/PPO，也未运行长时间强化学习训练。
 
 ## H. 已退出当前主线的历史工作
 
@@ -95,4 +95,4 @@ JNL-201 路径：
 | Run ID | 目的 | 配置/工具 | 状态 | 结果 |
 |---|---|---|---|---|
 | JNL-R001 | 无识别捷径的同分布节点-链路攻击协议 | `vita_mmm2_joint_node_link_shared_operator_v1_comm9_n5.yaml` + `diagnose_shared_attack_protocol.py` | DONE | attacked-message AUROC `0.50014 +/- 0.00020`、Accuracy `0.49935 +/- 0.00073`；residual AUROC `0.50893 +/- 0.00353`、Accuracy `0.50037 +/- 0.00167`；node/link L2 均值 `0.20000005`、差值 `0`；测试 `50/50` 通过 |
-| JNL-R002 | 阶段二持久-瞬时归因 | 未创建 | WAIT | 仅在用户确认后开始；当前没有实现或训练 |
+| JNL-R002 | 阶段二持久-瞬时归因 | `persistent_transient_factor_graph.py` + `diagnose_structural_source_identifiability.py` | DONE | 单帧来源 AUROC `0.5000`，时间+多接收者 AUROC `1.0000`；10% 噪声最差节点/链路 AUROC `0.9998/0.8993`；27 项阶段一/二定向测试通过；未接入 RL |
