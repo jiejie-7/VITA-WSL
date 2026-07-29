@@ -6,8 +6,10 @@ import torch
 import torch.nn as nn
 
 from .shared_message_attack import (
-    SHARED_ATTACK_PROTOCOL,
+    SHARED_ATTACK_PROTOCOL_V1,
+    SHARED_ATTACK_PROTOCOL_V2,
     apply_norm_bounded_attack,
+    apply_norm_preserving_attack,
     validate_shared_attack_config,
 )
 
@@ -86,12 +88,20 @@ class NodeAttackModel(nn.Module):
         del training
         attack_mask = torch.nan_to_num(attack_mask.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
         attack_mask = attack_mask * sender_mask
-        if self.joint_attack_protocol == SHARED_ATTACK_PROTOCOL:
+        if self.joint_attack_protocol in {
+            SHARED_ATTACK_PROTOCOL_V1,
+            SHARED_ATTACK_PROTOCOL_V2,
+        }:
             if perturb_direction is None:
                 raise ValueError(
-                    "shared_operator_v1 node attacks require an external perturb_direction"
+                    "shared node attacks require an external perturb_direction"
                 )
-            attacked_feat, delta_feat = apply_norm_bounded_attack(
+            attack_fn = (
+                apply_norm_preserving_attack
+                if self.joint_attack_protocol == SHARED_ATTACK_PROTOCOL_V2
+                else apply_norm_bounded_attack
+            )
+            attacked_feat, delta_feat = attack_fn(
                 sender_feat,
                 attack_mask,
                 perturb_direction,

@@ -29,6 +29,13 @@ from .clean_message_predictor import (
     CleanMessagePredictorConfig,
     masked_clean_prediction_loss,
 )
+from .stochastic_message_value import (
+    StochasticMessageValueConfig,
+    StochasticMessageValueHead,
+    masked_message_value_loss,
+    sample_one_valid_edge,
+    signed_counterfactual_target,
+)
 
 __all__ = [
     "FeatureEncoder",
@@ -54,4 +61,9 @@ __all__ = [
     "CleanMessagePredictor",
     "CleanMessagePredictorConfig",
     "masked_clean_prediction_loss",
+    "StochasticMessageValueConfig",
+    "StochasticMessageValueHead",
+    "masked_message_value_loss",
+    "sample_one_valid_edge",
+    "signed_counterfactual_target",
 ]

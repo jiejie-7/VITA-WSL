@@ -234,6 +234,9 @@ class R_VITAPolicy:
             message_recovery_good_quality_threshold=float(
                 getattr(args, "vita_message_recovery_good_quality_threshold", 0.8)
             ),
+            enable_sampled_message_value_debug=bool(
+                getattr(args, "vita_enable_sampled_message_value_debug", False)
+            ),
         )
 
         self.agent = VITAAgent(agent_cfg).to(device)
@@ -293,6 +296,7 @@ class R_VITAPolicy:
         self.last_node_attack_posterior: Optional[np.ndarray] = None
         self.enable_act_debug = False
         self.last_act_debug: dict[str, np.ndarray] = {}
+        self.last_eval_critic_value: np.ndarray | None = None
 
         self._vita_comm_delay = int(getattr(args, "vita_comm_delay_updates", 0))
         self._vita_comm_warmup = int(getattr(args, "vita_comm_warmup_updates", 0))
@@ -460,6 +464,19 @@ class R_VITAPolicy:
         state = self._extract_current_state(cent_obs)
         values, _ = self.agent.get_values(state, rnn_states_critic[:, 0], masks)
         return values
+
+    def get_values_with_state(self, cent_obs, rnn_states_critic, masks):
+        cent_obs = check(cent_obs).to(device=self.device, dtype=torch.float32)
+        rnn_states_critic = check(rnn_states_critic).to(
+            device=self.device, dtype=torch.float32
+        )
+        masks = check(masks).to(device=self.device, dtype=torch.float32)
+        state = self._extract_current_state(cent_obs)
+        values, next_state = self.agent.get_values(
+            state, rnn_states_critic[:, 0], masks
+        )
+        self.last_eval_critic_value = values.detach().cpu().numpy()
+        return values, next_state.unsqueeze(1)
 
     def evaluate_actions_vita(
         self,
@@ -1141,6 +1158,14 @@ class R_VITAPolicy:
                 "recovery_content_action_flip",
                 "recovery_content_comm_delta_norm",
                 "edge_sender_mask",
+                "sampled_value_received_messages",
+                "sampled_value_receiver_feature",
+                "sampled_value_edge_index",
+                "sampled_value_edge_mask",
+                "sampled_value_has_valid",
+                "sampled_value_base_log_prob",
+                "sampled_value_masked_log_prob",
+                "sampled_value_log_prob_delta",
             ):
                 value = out.get(key)
                 if value is not None:

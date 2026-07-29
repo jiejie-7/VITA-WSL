@@ -203,6 +203,8 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_trust_counterfactual_mix", str(_as_float(model_cfg.get("trust_counterfactual_mix", 0.5), name="model.trust_counterfactual_mix"))]
         args += ["--vita_trust_counterfactual_margin", str(_as_float(model_cfg.get("trust_counterfactual_margin", 0.02), name="model.trust_counterfactual_margin"))]
         args += ["--vita_trust_counterfactual_weight", str(_as_float(model_cfg.get("trust_counterfactual_weight", 1.0), name="model.trust_counterfactual_weight"))]
+        if bool(model_cfg.get("enable_sampled_message_value_debug", False)):
+            _flag_store_true(args, "vita_enable_sampled_message_value_debug", True)
         args += ["--vita_trust_consistency_mix", str(_as_float(model_cfg.get("trust_consistency_mix", 0.0), name="model.trust_consistency_mix"))]
         args += ["--vita_trust_consistency_weight", str(_as_float(model_cfg.get("trust_consistency_weight", 0.0), name="model.trust_consistency_weight"))]
         args += ["--vita_trust_consistency_margin", str(_as_float(model_cfg.get("trust_consistency_margin", 0.05), name="model.trust_consistency_margin"))]
@@ -490,6 +492,8 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_trust_counterfactual_mix", str(_as_float(model_cfg.get("trust_counterfactual_mix", 0.5), name="model.trust_counterfactual_mix"))]
         args += ["--vita_trust_counterfactual_margin", str(_as_float(model_cfg.get("trust_counterfactual_margin", 0.02), name="model.trust_counterfactual_margin"))]
         args += ["--vita_trust_counterfactual_weight", str(_as_float(model_cfg.get("trust_counterfactual_weight", 1.0), name="model.trust_counterfactual_weight"))]
+        if bool(model_cfg.get("enable_sampled_message_value_debug", False)):
+            _flag_store_true(args, "vita_enable_sampled_message_value_debug", True)
         args += ["--vita_trust_consistency_mix", str(_as_float(model_cfg.get("trust_consistency_mix", 0.0), name="model.trust_consistency_mix"))]
         args += ["--vita_trust_consistency_weight", str(_as_float(model_cfg.get("trust_consistency_weight", 0.0), name="model.trust_consistency_weight"))]
         args += ["--vita_trust_consistency_margin", str(_as_float(model_cfg.get("trust_consistency_margin", 0.05), name="model.trust_consistency_margin"))]

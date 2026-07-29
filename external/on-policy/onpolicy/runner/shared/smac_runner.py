@@ -10,7 +10,8 @@ try:
 except ImportError:  # pragma: no cover
     wandb = None
 from src.vita.components.shared_message_attack import (
-    SHARED_ATTACK_PROTOCOL,
+    SHARED_ATTACK_PROTOCOL_V1,
+    SHARED_ATTACK_PROTOCOL_V2,
     sample_unit_directions_numpy,
     validate_shared_attack_config,
 )
@@ -133,8 +134,13 @@ class SMACRunner(Runner):
             self._vita_shared_attack_epsilon = float(
                 max(0.0, getattr(self.all_args, "vita_shared_attack_epsilon", 0.25))
             )
-            if self._vita_joint_attack_protocol == SHARED_ATTACK_PROTOCOL and self.algorithm_name != "rvita":
-                raise NotImplementedError("shared_operator_v1 is currently implemented for VITA only.")
+            if self._vita_joint_attack_protocol in {
+                SHARED_ATTACK_PROTOCOL_V1,
+                SHARED_ATTACK_PROTOCOL_V2,
+            } and self.algorithm_name != "rvita":
+                raise NotImplementedError(
+                    "shared attack protocols are currently implemented for VITA only."
+                )
             requested_reputation_mode = str(
                 getattr(self.all_args, "vita_sender_reputation_mode", "legacy")
             ).strip().lower()
@@ -619,7 +625,10 @@ class SMACRunner(Runner):
     ):
         output_shape = (*np.asarray(neighbor_idx).shape, self._vita_latent_dim)
         if (
-            self._vita_joint_attack_protocol != SHARED_ATTACK_PROTOCOL
+            self._vita_joint_attack_protocol not in {
+                SHARED_ATTACK_PROTOCOL_V1,
+                SHARED_ATTACK_PROTOCOL_V2,
+            }
             or node_attack_senders is None
         ):
             return np.zeros(output_shape, dtype=np.float32)
@@ -664,7 +673,10 @@ class SMACRunner(Runner):
 
         rng = self._vita_joint_attack_rng(eval_mode=eval_mode)
         if rng is not None and perturb.any():
-            if self._vita_joint_attack_protocol == SHARED_ATTACK_PROTOCOL:
+            if self._vita_joint_attack_protocol in {
+                SHARED_ATTACK_PROTOCOL_V1,
+                SHARED_ATTACK_PROTOCOL_V2,
+            }:
                 direction = self._vita_sample_unit_attack_directions(
                     noise.shape, eval_mode=eval_mode
                 )
@@ -1592,7 +1604,19 @@ class SMACRunner(Runner):
         eval_obs, eval_share_obs, eval_available_actions = self.eval_envs.reset()
 
         eval_rnn_states = np.zeros((self.n_eval_rollout_threads, self.num_agents, self.recurrent_N, self.hidden_size), dtype=np.float32)
+        eval_rnn_states_critic = np.zeros_like(eval_rnn_states)
         eval_masks = np.ones((self.n_eval_rollout_threads, self.num_agents, 1), dtype=np.float32)
+        sampled_value_debug = bool(
+            self.algorithm_name == "rvita"
+            and getattr(
+                getattr(self.trainer.policy, "agent", None), "cfg", None
+            ) is not None
+            and getattr(
+                self.trainer.policy.agent.cfg,
+                "enable_sampled_message_value_debug",
+                False,
+            )
+        )
 
         eval_positions = None
         eval_alive = None
@@ -1751,6 +1775,18 @@ class SMACRunner(Runner):
                             neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
                             **step_context_kwargs,
                         )
+                    if sampled_value_debug:
+                        _, next_eval_critic = self.trainer.policy.get_values_with_state(
+                            np.concatenate(eval_share_obs),
+                            np.concatenate(eval_rnn_states_critic),
+                            np.concatenate(eval_masks),
+                        )
+                        eval_rnn_states_critic = np.array(
+                            np.split(
+                                _t2n(next_eval_critic),
+                                self.n_eval_rollout_threads,
+                            )
+                        )
                     eval_actions, eval_rnn_states = \
                         self.trainer.policy.act(np.concatenate(eval_obs),
                                                 np.concatenate(eval_rnn_states),
@@ -1828,6 +1864,15 @@ class SMACRunner(Runner):
                         eval_node_attack_senders[idx] = node_sampled
 
                 eval_rnn_states[eval_dones_env == True] = np.zeros(((eval_dones_env == True).sum(), self.num_agents, self.recurrent_N, self.hidden_size), dtype=np.float32)
+                eval_rnn_states_critic[eval_dones_env == True] = np.zeros(
+                    (
+                        (eval_dones_env == True).sum(),
+                        self.num_agents,
+                        self.recurrent_N,
+                        self.hidden_size,
+                    ),
+                    dtype=np.float32,
+                )
 
                 eval_masks = np.ones((self.all_args.n_eval_rollout_threads, self.num_agents, 1), dtype=np.float32)
                 eval_masks[eval_dones_env == True] = np.zeros(((eval_dones_env == True).sum(), self.num_agents, 1), dtype=np.float32)
@@ -1903,3 +1948,4 @@ class SMACRunner(Runner):
             if self._uses_vita_eval_debug():
                 self.trainer.policy.enable_act_debug = prev_enable_act_debug
                 self.trainer.policy.last_act_debug = {}
+                self.trainer.policy.last_eval_critic_value = None

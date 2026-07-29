@@ -5,8 +5,15 @@ import torch
 
 
 LEGACY_ATTACK_PROTOCOL = "legacy"
-SHARED_ATTACK_PROTOCOL = "shared_operator_v1"
-SUPPORTED_ATTACK_PROTOCOLS = {LEGACY_ATTACK_PROTOCOL, SHARED_ATTACK_PROTOCOL}
+SHARED_ATTACK_PROTOCOL_V1 = "shared_operator_v1"
+SHARED_ATTACK_PROTOCOL_V2 = "shared_operator_v2"
+# Keep the historical name as an alias for checkpoint/config compatibility.
+SHARED_ATTACK_PROTOCOL = SHARED_ATTACK_PROTOCOL_V1
+SUPPORTED_ATTACK_PROTOCOLS = {
+    LEGACY_ATTACK_PROTOCOL,
+    SHARED_ATTACK_PROTOCOL_V1,
+    SHARED_ATTACK_PROTOCOL_V2,
+}
 SUPPORTED_SHARED_ATTACK_OPERATORS = {"norm_bounded_random"}
 
 
@@ -60,3 +67,63 @@ def apply_norm_bounded_attack(
     ).clamp(0.0, 1.0)
     delta = float(max(0.0, epsilon)) * unit_direction * clean_mask
     return messages + delta, delta
+
+
+def apply_norm_preserving_attack(
+    messages: torch.Tensor,
+    attack_mask: torch.Tensor,
+    direction: torch.Tensor,
+    epsilon: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rotate messages on their L2 sphere at an exact chord distance."""
+    if direction.shape != messages.shape:
+        raise ValueError(
+            f"Attack direction shape {tuple(direction.shape)} does not match messages "
+            f"{tuple(messages.shape)}"
+        )
+    if attack_mask.shape != (*messages.shape[:-1], 1):
+        raise ValueError(
+            f"Attack mask shape {tuple(attack_mask.shape)} does not match messages "
+            f"{tuple(messages.shape)}"
+        )
+    distance = float(max(0.0, epsilon))
+    clean_mask = torch.nan_to_num(
+        attack_mask.float(), nan=0.0, posinf=1.0, neginf=0.0
+    ).clamp(0.0, 1.0)
+    if distance == 0.0 or not bool((clean_mask > 0.0).any()):
+        return messages, torch.zeros_like(messages)
+
+    norm = messages.norm(p=2, dim=-1, keepdim=True)
+    attacked_norm = norm[clean_mask > 0.5]
+    if bool((attacked_norm <= 1e-6).any()):
+        raise ValueError("cannot norm-preserve a nonzero attack on a zero message")
+    if bool((distance > 2.0 * attacked_norm + 1e-6).any()):
+        raise ValueError("epsilon exceeds the message sphere chord diameter")
+
+    unit_message = messages / norm.clamp_min(1e-6)
+    clean_direction = torch.nan_to_num(
+        direction, nan=0.0, posinf=0.0, neginf=0.0
+    )
+    projected = clean_direction - (
+        clean_direction * unit_message
+    ).sum(dim=-1, keepdim=True) * unit_message
+    projected_norm = projected.norm(p=2, dim=-1, keepdim=True)
+
+    axis = unit_message.abs().argmin(dim=-1, keepdim=True)
+    fallback = torch.zeros_like(messages).scatter_(-1, axis, 1.0)
+    fallback = fallback - (
+        fallback * unit_message
+    ).sum(dim=-1, keepdim=True) * unit_message
+    tangent = torch.where(
+        projected_norm > 1e-6,
+        projected / projected_norm.clamp_min(1e-6),
+        fallback / fallback.norm(p=2, dim=-1, keepdim=True).clamp_min(1e-6),
+    )
+
+    ratio = (distance / (2.0 * norm).clamp_min(1e-6)).clamp(0.0, 1.0)
+    angle = 2.0 * torch.asin(ratio)
+    rotated = norm * (
+        torch.cos(angle) * unit_message + torch.sin(angle) * tangent
+    )
+    attacked = rotated * clean_mask + messages * (1.0 - clean_mask)
+    return attacked, attacked - messages

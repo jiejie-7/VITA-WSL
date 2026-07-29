@@ -6,8 +6,10 @@ import torch
 import torch.nn as nn
 
 from .shared_message_attack import (
-    SHARED_ATTACK_PROTOCOL,
+    SHARED_ATTACK_PROTOCOL_V1,
+    SHARED_ATTACK_PROTOCOL_V2,
     apply_norm_bounded_attack,
+    apply_norm_preserving_attack,
     validate_shared_attack_config,
 )
 
@@ -92,14 +94,22 @@ class EdgeAttackModel(nn.Module):
         stale_mask = self._clean_mask(stale_mask, zero_edge) * valid * (1.0 - drop_mask)
         perturb_mask = self._clean_mask(perturb_mask, zero_edge) * valid * (1.0 - drop_mask) * (1.0 - stale_mask)
 
-        if self.joint_attack_protocol == SHARED_ATTACK_PROTOCOL:
+        if self.joint_attack_protocol in {
+            SHARED_ATTACK_PROTOCOL_V1,
+            SHARED_ATTACK_PROTOCOL_V2,
+        }:
             if perturb_delta is None:
                 if bool((perturb_mask > 0.0).any()):
                     raise ValueError(
-                        "shared_operator_v1 edge attacks require an external perturb_direction"
+                        "shared edge attacks require an external perturb_direction"
                     )
                 perturb_delta = torch.zeros_like(sender_messages)
-            attacked_content, delta_msg = apply_norm_bounded_attack(
+            attack_fn = (
+                apply_norm_preserving_attack
+                if self.joint_attack_protocol == SHARED_ATTACK_PROTOCOL_V2
+                else apply_norm_bounded_attack
+            )
+            attacked_content, delta_msg = attack_fn(
                 sender_messages,
                 perturb_mask,
                 perturb_delta,

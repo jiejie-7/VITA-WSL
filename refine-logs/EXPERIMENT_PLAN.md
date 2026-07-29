@@ -675,3 +675,46 @@ Predictive residual 接入冻结学生后，seen 来源/Node/clean-node Link AUR
 阶段五只通过了 norm shortcut、ECE 和冻结哈希等工程门槛，没有通过 C、来源、Node、Link、Oracle gap 及相对对照优势门槛。根据预设规则，不扩大到每个 test seed 256 episodes，不接入 Recovery、Attention、Soft Gate 或 PPO，不创建成功 `feat` 提交。
 
 该实验说明随机 onset 虽提供 clean prefix，也引入了明显的 time-only 先验；predictor 在受到持续攻击后会逐渐用被攻击历史预测后续消息，使残差只在 onset 附近显著。后续若重新定义问题，需要先消除固定 onset 分布捷径，并为持续节点攻击提供不会被受攻击历史快速同化的正常模型锚点；不能继续通过增加 detector 容量或 epoch 修补当前方案。
+
+## 十六、JNL-R006：随机单边消息价值诊断（未通过，停止）
+
+R006 回到冻结 canonical Full checkpoint，不再训练显式 `C/N/L` 分类器。节点和链路内容攻击统一使用 `shared_operator_v2`，节点预算 `0.2`、链路 drop/content 各 `0.1`、扰动弦长 `0.2`。每个接收者每步只从当前有效候选边中均匀抽取一条，屏蔽该边后额外执行一次整批策略前向，并记录同一已选动作的：
+
+```text
+delta_log_pi = log pi(a | M) - log pi(a | M without m_ij)
+y_ij = clip(standardized_GAE_advantage * delta_log_pi, -1, 1)
+```
+
+训练目标使用 detached target 和 Smooth-L1；`GAE(gamma=0.99, lambda=0.95)` 由当前 centralized share observation、独立维护的 recurrent critic state、冻结 critic value 和真实 rollout reward 计算，并只用训练 episode 的统计量标准化。攻击 mask 只用于离线评价。采集器禁止 optimizer step，并验证 rollout 前后 agent 参数哈希一致。该实现不恢复旧版 `B x K x K` 全边反事实，只增加一次批量 masked actor forward；critic 仅为离线 GAE 标签额外前向一次。
+
+### 16.1 工程验证
+
+1-episode smoke 共 `55` 步、`425` 个有效随机边样本，消息和接收者特征均为 `128` 维，checkpoint 前后 agent SHA-256 一致，运行 `8.21s`。8-episode 训练 smoke 共 `4074` 个有效样本，数据采集和离线训练端到端通过。
+
+正式诊断使用 seed `101/102/103`，每个 seed `32` 个完整 episode；每个 seed 按 episode 划分 `60%/20%/20%` train/validation/test，训练不使用攻击来源标签。对照包括纯 PPO 常数基线、canonical 旧 utility、time-only、frame MLP 和轻量 recurrent value head。
+
+### 16.2 三 seed 结果
+
+| 指标 | seed101 | seed102 | seed103 | 均值 | 门槛 |
+|---|---:|---:|---:|---:|---:|
+| Recurrent value Spearman | -0.03197 | -0.00200 | -0.02340 | -0.01912 | >=0.25 |
+| 有害/有益符号 AUROC | 0.47698 | 0.50282 | 0.49355 | 0.49112 | >=0.65 |
+| Time-only Spearman | -0.03144 | -0.01242 | 0.02027 | -0.00787 | 必须低于 learned |
+
+三个 seed 均未通过，learned value 的平均排序相关性低于 time-only，符号 AUROC 约等于随机。canonical 旧 utility 在冻结 Full 中为常数零，与其配置中 utility 不在主路径一致。失败不是数值异常：全部指标有限，训练、采集、参数冻结和三 seed 汇总均完成。
+
+### 16.3 停止决策
+
+R006 触发预先规定的失败门控，结论为：当前随机单边动作对数概率差乘回报优势不能为冻结 VITA 提供稳定、可学习的消息级价值监督。因此：
+
+- 不进入 JNL-R007 分布式跨接收者摘要。
+- 不实现 JNL-R008 新路由与 RL pilot。
+- 不把时空摘要、价值路由或 topology 写成已验证贡献。
+- 保留 `shared_operator_v2`、随机单边采集器和失败结果，作为可复现实验资产。
+- 当前研究路线回到 canonical Full，优先完成已有核心消融、多 seed、多地图和公平 baseline。
+
+最终 GAE 正式结果位于：
+
+`runs/structural_attribution/stage6_message_value/formal_true_critic/`
+
+审计中先运行的 return-to-go 代理与 dummy-state critic 结果分别保留在 `formal/` 和 `formal_gae/`，但都不作为最终门控依据。

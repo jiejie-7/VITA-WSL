@@ -18,6 +18,7 @@ from .components import (
     TrustConditionedMessageRecovery,
     TrustPredictor,
     VIBGATLayer,
+    sample_one_valid_edge,
 )
 
 
@@ -124,6 +125,7 @@ class VITAAgentConfig:
     message_recovery_confidence_weight: float = 0.0
     message_recovery_confidence_temperature: float = 0.5
     message_recovery_good_quality_threshold: float = 0.8
+    enable_sampled_message_value_debug: bool = False
 
 
 class VITAAgent(torch.nn.Module):
@@ -157,9 +159,12 @@ class VITAAgent(torch.nn.Module):
             raise ValueError(
                 "Risk-constrained routing uses the canonical single-threshold gate."
             )
-        if cfg.joint_attack_protocol == "shared_operator_v1" and not cfg.bypass_vib:
+        if cfg.joint_attack_protocol in {
+            "shared_operator_v1",
+            "shared_operator_v2",
+        } and not cfg.bypass_vib:
             raise ValueError(
-                "shared_operator_v1 requires bypass_vib so node and link attacks act "
+                "shared attack protocols require bypass_vib so node and link attacks act "
                 "in the same message space."
             )
         self.actor_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
@@ -1299,6 +1304,13 @@ class VITAAgent(torch.nn.Module):
                 "edge_value_contribution": edge_zeros,
                 "edge_sender_mask": edge_zeros,
                 "edge_valid_mask": edge_zeros,
+                "sampled_value_received_messages": torch.zeros(
+                    bsz,
+                    num_neighbors,
+                    self.cfg.hidden_dim if self.cfg.bypass_vib else self.cfg.latent_dim,
+                    device=self_feat.device,
+                    dtype=self_feat.dtype,
+                ),
             }
 
         neighbor_feat_clean = self._encode_neighbors(neighbor_seq)
@@ -2085,6 +2097,7 @@ class VITAAgent(torch.nn.Module):
             "edge_value_contribution": attention_debug["edge_value_contribution"],
             "edge_sender_mask": sender_mask,
             "edge_valid_mask": communication_mask,
+            "sampled_value_received_messages": attacked_received_messages,
         }
 
     def _critic_forward(
@@ -2145,6 +2158,54 @@ class VITAAgent(torch.nn.Module):
 
         fused, belief_debug = self._belief_route(self_feat, comm_out["comm_feat"], comm_out, belief_out)
         logits = self._mask_logits(self.policy_head(fused), avail_actions)
+        sampled_value_indices = torch.full(
+            (self_feat.size(0), 1),
+            -1,
+            device=self_feat.device,
+            dtype=torch.long,
+        )
+        sampled_value_mask = torch.zeros_like(comm_out["edge_valid_mask"])
+        sampled_value_has_valid = torch.zeros(
+            self_feat.size(0), 1, device=self_feat.device, dtype=torch.bool
+        )
+        sampled_value_masked_logits = None
+        if return_debug and bool(self.cfg.enable_sampled_message_value_debug):
+            (
+                sampled_value_indices,
+                sampled_value_mask,
+                sampled_value_has_valid,
+            ) = sample_one_valid_edge(comm_out["edge_valid_mask"])
+            if neighbor_mask is None:
+                base_neighbor_mask = torch.ones_like(sampled_value_mask)
+            else:
+                base_neighbor_mask = neighbor_mask
+            masked_neighbor_mask = base_neighbor_mask * (1.0 - sampled_value_mask)
+            masked_comm_out = self._comm_forward(
+                self_feat,
+                neighbor_seq,
+                masked_neighbor_mask,
+                channel_mask,
+                channel_noise,
+                neighbor_next_actions,
+                neighbor_malicious=neighbor_malicious,
+                node_attack_prior=node_attack_prior,
+                avail_actions=avail_actions,
+                receiver_context=receiver_context,
+                receiver_self_conf=belief_out["self_conf"],
+                deterministic=bool(deterministic) or bool(self.cfg.vib_deterministic),
+                training=False,
+                collect_debug=False,
+                node_attack_direction=node_attack_direction,
+            )
+            masked_fused, _ = self._belief_route(
+                self_feat,
+                masked_comm_out["comm_feat"],
+                masked_comm_out,
+                belief_out,
+            )
+            sampled_value_masked_logits = self._mask_logits(
+                self.policy_head(masked_fused), avail_actions
+            )
         recovery_content_action_kl = torch.zeros(
             self_feat.size(0), 1, device=self_feat.device, dtype=self_feat.dtype
         )
@@ -2176,6 +2237,16 @@ class VITAAgent(torch.nn.Module):
         else:
             actions = dist.sample().unsqueeze(-1)
         log_probs = dist.log_prob(actions.squeeze(-1)).unsqueeze(-1)
+        sampled_value_masked_log_probs = torch.zeros_like(log_probs)
+        sampled_value_log_prob_delta = torch.zeros_like(log_probs)
+        if sampled_value_masked_logits is not None:
+            masked_dist = Categorical(logits=sampled_value_masked_logits)
+            sampled_value_masked_log_probs = masked_dist.log_prob(
+                actions.squeeze(-1)
+            ).unsqueeze(-1)
+            sampled_value_log_prob_delta = (
+                log_probs - sampled_value_masked_log_probs
+            ) * sampled_value_has_valid.to(log_probs.dtype)
         entropy = dist.entropy().unsqueeze(-1)
         values, next_critic = self._critic_forward(state, rnn_states_critic, masks)
 
@@ -2198,6 +2269,13 @@ class VITAAgent(torch.nn.Module):
                 "recovery_content_action_kl": recovery_content_action_kl,
                 "recovery_content_action_flip": recovery_content_action_flip,
                 "recovery_content_comm_delta_norm": recovery_content_comm_delta_norm,
+                "sampled_value_receiver_feature": self_feat,
+                "sampled_value_edge_index": sampled_value_indices,
+                "sampled_value_edge_mask": sampled_value_mask,
+                "sampled_value_has_valid": sampled_value_has_valid,
+                "sampled_value_base_log_prob": log_probs,
+                "sampled_value_masked_log_prob": sampled_value_masked_log_probs,
+                "sampled_value_log_prob_delta": sampled_value_log_prob_delta,
             })
         return out
 

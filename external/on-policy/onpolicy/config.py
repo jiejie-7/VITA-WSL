@@ -301,6 +301,12 @@ def get_config():
                         help="margin for counterfactual utility ranking loss")
     parser.add_argument("--vita_trust_counterfactual_weight", type=float, default=1.0,
                         help="weight for counterfactual utility supervision")
+    parser.add_argument(
+        "--vita_enable_sampled_message_value_debug",
+        action="store_true",
+        default=False,
+        help="sample one valid edge and run one batched masked policy forward during eval debug",
+    )
     parser.add_argument("--vita_trust_consistency_mix", type=float, default=0.0,
                         help="mix receiver-side consistency with the reliability gate")
     parser.add_argument("--vita_trust_consistency_weight", type=float, default=0.0,
@@ -388,7 +394,7 @@ def get_config():
     parser.add_argument("--vita_edge_attack_relative_perturb", action="store_true", default=False,
                         help="Scale edge perturbations relative to each message L2 norm.")
     parser.add_argument("--vita_joint_attack_protocol", type=str, default="legacy",
-                        choices=["legacy", "shared_operator_v1"],
+                        choices=["legacy", "shared_operator_v1", "shared_operator_v2"],
                         help="Joint node-link content attack protocol.")
     parser.add_argument("--vita_shared_attack_operator", type=str, default="norm_bounded_random",
                         choices=["norm_bounded_random"],

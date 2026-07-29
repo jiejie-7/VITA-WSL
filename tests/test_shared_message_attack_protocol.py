@@ -20,7 +20,9 @@ from src.vita.components.edge_attack_model import EdgeAttackModel
 from src.vita.components.node_attack_model import NodeAttackModel
 from src.vita.components.shared_message_attack import (
     SHARED_ATTACK_PROTOCOL,
+    SHARED_ATTACK_PROTOCOL_V2,
     apply_norm_bounded_attack,
+    apply_norm_preserving_attack,
     sample_unit_directions_numpy,
 )
 
@@ -49,6 +51,12 @@ class SharedMessageAttackProtocolTest(unittest.TestCase):
         np.testing.assert_allclose(first, second)
         np.testing.assert_allclose(np.linalg.norm(first, axis=-1), 1.0, atol=1e-6)
 
+    def test_cli_accepts_shared_operator_v2(self) -> None:
+        args = get_config().parse_args(
+            ["--vita_joint_attack_protocol", SHARED_ATTACK_PROTOCOL_V2]
+        )
+        self.assertEqual(args.vita_joint_attack_protocol, SHARED_ATTACK_PROTOCOL_V2)
+
     def test_shared_operator_has_fixed_l2_radius(self) -> None:
         messages = torch.randn(12, 3, 8)
         mask = torch.ones(12, 3, 1)
@@ -59,6 +67,54 @@ class SharedMessageAttackProtocolTest(unittest.TestCase):
             torch.full((12, 3), 0.2),
             atol=1e-6,
             rtol=1e-5,
+        )
+
+    def test_v2_operator_preserves_norm_and_fixed_chord_distance(self) -> None:
+        messages = torch.randn(12, 3, 8) + 2.0
+        mask = torch.ones(12, 3, 1)
+        direction = torch.randn_like(messages)
+        attacked, delta = apply_norm_preserving_attack(
+            messages, mask, direction, 0.2
+        )
+        torch.testing.assert_close(
+            attacked.norm(dim=-1),
+            messages.norm(dim=-1),
+            atol=1e-5,
+            rtol=1e-5,
+        )
+        torch.testing.assert_close(
+            delta.norm(dim=-1),
+            torch.full((12, 3), 0.2),
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
+    def test_v2_node_and_edge_models_use_identical_operator(self) -> None:
+        messages = torch.randn(4, 3, 8) + 2.0
+        mask = torch.ones(4, 3, 1)
+        direction = torch.randn_like(messages)
+        node = NodeAttackModel(
+            enable=True,
+            joint_attack_protocol=SHARED_ATTACK_PROTOCOL_V2,
+            shared_attack_epsilon=0.2,
+        )
+        edge = EdgeAttackModel(
+            enable=True,
+            joint_attack_protocol=SHARED_ATTACK_PROTOCOL_V2,
+            shared_attack_epsilon=0.2,
+        )
+        node_out = node(messages, mask, mask, perturb_direction=direction)
+        edge_out = edge(
+            messages,
+            messages,
+            torch.zeros(4, 8),
+            mask,
+            perturb_mask=mask,
+            perturb_delta=direction,
+        )
+        torch.testing.assert_close(node_out["delta_feat"], edge_out["delta_msg"])
+        torch.testing.assert_close(
+            node_out["attacked_feat"], edge_out["attacked_messages"]
         )
 
     def test_node_and_edge_models_call_same_operator(self) -> None:
@@ -313,6 +369,51 @@ class SharedMessageAttackProtocolTest(unittest.TestCase):
         )
         self.assertEqual(tuple(out["actions"].shape), (batch_size, 1))
         self.assertTrue(torch.isfinite(out["log_probs"]).all())
+
+    def test_agent_sampled_message_value_debug_masks_one_edge(self) -> None:
+        torch.manual_seed(9)
+        cfg = VITAAgentConfig(
+            obs_dim=6,
+            state_dim=8,
+            action_dim=4,
+            hidden_dim=16,
+            latent_dim=16,
+            max_neighbors=3,
+            bypass_vib=True,
+            enable_kl=False,
+            enable_sampled_message_value_debug=True,
+        )
+        agent = VITAAgent(cfg)
+        agent.set_comm_enabled(True)
+        agent.set_comm_strength(1.0)
+        batch_size = 4
+        out = agent.act(
+            torch.randn(batch_size, 1, cfg.obs_dim),
+            torch.randn(batch_size, cfg.state_dim),
+            torch.randn(batch_size, cfg.max_neighbors, 1, cfg.obs_dim),
+            torch.tensor([[[1.0], [1.0], [0.0]]] * batch_size),
+            None,
+            None,
+            None,
+            None,
+            None,
+            torch.zeros(batch_size, cfg.hidden_dim),
+            torch.zeros(batch_size, cfg.hidden_dim),
+            torch.ones(batch_size, 1),
+            torch.ones(batch_size, cfg.action_dim),
+            deterministic=True,
+            return_debug=True,
+        )
+        torch.testing.assert_close(
+            out["sampled_value_edge_mask"].sum(dim=1),
+            torch.ones(batch_size, 1),
+        )
+        self.assertTrue(bool(out["sampled_value_has_valid"].all()))
+        self.assertTrue(torch.isfinite(out["sampled_value_log_prob_delta"]).all())
+        self.assertEqual(
+            tuple(out["sampled_value_received_messages"].shape),
+            (batch_size, cfg.max_neighbors, cfg.hidden_dim),
+        )
 
 
 if __name__ == "__main__":
