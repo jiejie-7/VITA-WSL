@@ -1,7 +1,7 @@
 # VITA 实验跟踪表
 
 **更新时间**：2026-07-29
-**当前主线**：最终方法重构，阶段三本地学生蒸馏已通过
+**当前主线**：最终方法重构；阶段四真实消息异常证据学习未通过，已按 shortcut 规则停止
 **攻击协议**：node/link 内容攻击共享固定 L2 半径 `0.2` 的算子；edge drop `0.1` 独立；旧结果均标记为 legacy
 
 状态说明：
@@ -13,6 +13,7 @@
 - `TODO`：尚未开始。
 - `CONDITIONAL`：高优先级实验通过后再做。
 - `CUT`：已从当前主线移除。
+- `FAILED`：已完成有界诊断并触发预设失败/停止条件，不再扩大实验。
 
 ## A. 协议与实现
 
@@ -84,7 +85,10 @@ JNL-201 路径：
 
 1. 阶段一 `shared_operator_v1` 已完成并通过验收。
 2. 阶段二 `PersistentTransientFactorGraph` 离线结构可辨识性诊断已完成并通过验收。
-3. 阶段三本地 GRU 学生蒸馏已完成并通过验收；等待用户确认是否进入阶段四异常证据学习，尚未修改 Recovery/Attention/PPO，也未运行强化学习训练。
+3. 阶段三本地 GRU 学生蒸馏已完成并通过验收。
+4. 阶段四使用真实 128 维消息完成 smoke 和 64/32/3x32 episode 中型诊断；Temporal C AUROC `0.4985`，来源 AUROC `0.5079`，未通过。
+5. Norm-only 在 seen 上达到 C/来源 AUROC `0.9891/0.9332`，但 norm-matched 后降至 `0.5065/0.5099`，确认属于范数捷径。
+6. 已停止阶段四，不扩大到 3x256，不接入 Recovery/Attention/PPO，不创建成功方法提交；下一步需要重新定义可观测性假设，而不是继续调 detector。
 
 ## H. 已退出当前主线的历史工作
 
@@ -97,3 +101,4 @@ JNL-201 路径：
 | JNL-R001 | 无识别捷径的同分布节点-链路攻击协议 | `vita_mmm2_joint_node_link_shared_operator_v1_comm9_n5.yaml` + `diagnose_shared_attack_protocol.py` | DONE | attacked-message AUROC `0.50014 +/- 0.00020`、Accuracy `0.49935 +/- 0.00073`；residual AUROC `0.50893 +/- 0.00353`、Accuracy `0.50037 +/- 0.00167`；node/link L2 均值 `0.20000005`、差值 `0`；测试 `50/50` 通过 |
 | JNL-R002 | 阶段二持久-瞬时归因 | `persistent_transient_factor_graph.py` + `diagnose_structural_source_identifiability.py` | DONE | 单帧来源 AUROC `0.5000`，时间+多接收者 AUROC `1.0000`；10% 噪声最差节点/链路 AUROC `0.9998/0.8993`；27 项阶段一/二定向测试通过；未接入 RL |
 | JNL-R003 | 阶段三集中教师到本地学生蒸馏 | `local_persistent_transient_student.py` + `train_local_attribution_student.py` | DONE | Soft-GRU 来源 AUROC `0.99979/0.99916/0.99751`（0/5/10%）；0% 教师差 `0.00020`；10% Node/Link `0.99940/0.90071`；3619 参数；未接入 RL |
+| JNL-R004 | 阶段四真实消息异常证据到冻结学生 | `local_anomaly_evidence_detector.py` + `collect_clean_communication_dataset.py` + `train_anomaly_evidence_detector.py` | FAILED | 真实消息 Temporal C/来源 AUROC `0.4985/0.5079`；Oracle 来源 `0.9987`；norm-only seen `0.9891/0.9332`，norm-matched `0.5065/0.5099`，确认 shortcut；student 哈希不变；按预设规则停止，未跑 3x256、未接入 RL |

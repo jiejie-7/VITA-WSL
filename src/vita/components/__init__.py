@@ -17,6 +17,11 @@ from .local_persistent_transient_student import (
     LocalPersistentTransientStudentConfig,
     joint_distillation_loss,
 )
+from .local_anomaly_evidence_detector import (
+    LocalAnomalyEvidenceDetector,
+    LocalAnomalyEvidenceDetectorConfig,
+    masked_anomaly_bce_loss,
+)
 
 __all__ = [
     "FeatureEncoder",
@@ -34,4 +39,7 @@ __all__ = [
     "LocalPersistentTransientStudent",
     "LocalPersistentTransientStudentConfig",
     "joint_distillation_loss",
+    "LocalAnomalyEvidenceDetector",
+    "LocalAnomalyEvidenceDetectorConfig",
+    "masked_anomaly_bce_loss",
 ]

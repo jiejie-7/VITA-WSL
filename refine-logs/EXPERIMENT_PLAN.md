@@ -554,3 +554,65 @@ drop 时节点状态保持率为 `1.0`。双重攻击与 node-only 的链路后�
 Frame MLP 参数量 `1251`；两个 GRU 学生均为 `3619`。三模型训练时间分别为 `79.91s/77.91s/78.03s`；Soft-GRU 对一个完整 test seed 的平均前向时间约 `0.033s`，即每个 observed edge `0.070us`。正式流程总耗时 `254.60s`，峰值 RSS `1738.94MB`，其中包括 15 组训练缓存、教师后验、五种评价和 PyTorch/CUDA 运行时，不代表学生部署内存。
 
 阶段三验收通过。阶段三新增 14 项测试，完整测试 `79/79` 通过后方可提交。建议进入阶段四前先冻结本地学生和 Oracle-C 结果；阶段四只应替换异常证据来源并验证 detector-to-student 接口，不应同时修改 Recovery、Attention 和 PPO。
+
+## 十四、阶段四：真实消息异常证据学习（未通过，停止）
+
+阶段四只把阶段三的 Oracle `C=N OR L` 替换为本地学习得到的软异常概率，不修改阶段三学生、Recovery、Attention、Soft Gate、动作策略或 PPO。实现包括：
+
+- 通过 evaluation-only hook 从冻结 VITA checkpoint 收集真实 128 维 clean sender message 和 128 维 receiver self feature。
+- 采集时关闭全部节点、链路和环境攻击，禁止 optimizer step，并比较 rollout 前后 agent 状态哈希。
+- 在 clean message 上离线生成 `shared_operator_v1`：节点攻击整局持续并共享给同一 sender 的全部出边，链路攻击按边/时刻独立，drop 单独处理。
+- detector 只接收 received message、receiver context、valid/drop mask 和本地历史，只使用 `BCE(C)`；优化接口不含 clean message、`N/L` mask 或教师后验。
+- 阶段三 `local_gru_soft.pt` 完全冻结，文件 SHA-256 始终为 `ad6ce0a5c112e416599a27ecc93a7267c0765f12fb2896b3f5b4049b07961617`。
+
+### 14.1 数据与工程验证
+
+冻结策略使用：
+
+`runs/MMM2/joint_node_link/VITA_recovery_v3/vita_mmm2_joint_node_link_recovery_v3_seed1/vita/models/`
+
+1-episode smoke 为 66 步、2659 条有效边；消息/上下文均为 128 维，无 NaN/Inf。同一时刻同一 sender 面向不同 receiver 的 clean message 最大绝对差为 `0`，证明 hook 位于广播前。actor checkpoint 和加载后的 agent 状态在采集前后哈希完全一致。
+
+中型诊断严格按 clean rollout episode 隔离：
+
+```text
+train: seed 101/102，各 32 episodes，共 64
+validation: seed 201，32 episodes
+test: seed 1/2/3，各 32 episodes，共 96
+```
+
+数据路径：
+
+`runs/structural_attribution/stage4_anomaly_evidence/pilot64/`
+
+### 14.2 学习结果与捷径诊断
+
+10 epoch、三个独立 test seed 的均值：
+
+| 方法/条件 | C AUROC | 接入冻结学生后的来源 AUROC |
+|---|---:|---:|
+| Oracle C，seen | 1.0000（标签上界） | 0.9987 |
+| Temporal detector，seen | 0.4985 | 0.5079 |
+| Frame MLP，seen | 0.4954 | 约 0.50 |
+| Norm-deviation probe，seen | 0.9891 | 0.9332 |
+| Norm-deviation probe，norm-matched | 0.5065 | 0.5099 |
+| Temporal detector，norm-matched | 0.4984 | 0.5078 |
+
+Temporal detector 在 `epsilon=0.1/0.3`、未见方向和稀疏未见算子上的 C AUROC 均约为 `0.498-0.499`，没有学到可泛化的本地时序异常证据。Norm-only probe 在 seen、`epsilon=0.1/0.3`、未见方向和未见算子上的 C AUROC 为 `0.9891/0.9780/0.9950/0.9929/0.9917`，但 norm-matched 后立即降至 `0.5065`。
+
+clean message 的 L2 范数约为 `10.0069`，自然标准差仅约 `2e-4`；固定 L2 半径 `0.2` 的加性扰动造成明显双侧范数偏移。因而高分 norm probe 检测的是归一化流形/范数捷径，不是持久节点故障与瞬时链路故障的结构差异。
+
+### 14.3 停止决策
+
+阶段四未通过：
+
+- seen C AUROC 未达到 `0.80`。
+- norm-matched 和全部未见条件均未达到门槛。
+- temporal 输出退化为异常先验，来源/Node/Link AUROC 均接近随机。
+- learned evidence 与 Oracle C 的来源 AUROC 差约为 `0.491`。
+- temporal 没有超过 frame 或 norm probe。
+- frozen student 本身正常，Oracle C 来源 AUROC 仍为 `0.9987`，失败明确发生在异常证据学习端。
+
+根据预先规定的 shortcut 停止规则，不继续扩大到每个 test seed 256 episodes，不进入 Recovery、Attention 或 PPO 接入，也不创建成功方法提交。阶段四代码和 pilot 结果只作为失败实验与可复现诊断保留。
+
+该结果暴露出当前研究问题的可辨识性缺口：当节点攻击从 episode 首帧起持续、检测器没有干净参考且不能读取其他 receiver 时，持久偏移在本地视角下可能与正常 sender 语义不可区分。后续若重新开启该方向，必须先修改观测假设，例如允许 episode 内攻击 onset、提供自监督预测残差，或把多 receiver 一致性放入集中训练教师；不能通过恢复来源标签、增大攻击范数或保留 norm shortcut 宣称成功。
