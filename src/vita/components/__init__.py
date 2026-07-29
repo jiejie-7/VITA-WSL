@@ -12,6 +12,11 @@ from .persistent_transient_factor_graph import (
     PersistentTransientFactorGraph,
     PersistentTransientFactorGraphConfig,
 )
+from .local_persistent_transient_student import (
+    LocalPersistentTransientStudent,
+    LocalPersistentTransientStudentConfig,
+    joint_distillation_loss,
+)
 
 __all__ = [
     "FeatureEncoder",
@@ -26,4 +31,7 @@ __all__ = [
     "TrustConditionedMessageRecovery",
     "PersistentTransientFactorGraph",
     "PersistentTransientFactorGraphConfig",
+    "LocalPersistentTransientStudent",
+    "LocalPersistentTransientStudentConfig",
+    "joint_distillation_loss",
 ]
