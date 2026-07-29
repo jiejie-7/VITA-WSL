@@ -21,6 +21,13 @@ from .local_anomaly_evidence_detector import (
     LocalAnomalyEvidenceDetector,
     LocalAnomalyEvidenceDetectorConfig,
     masked_anomaly_bce_loss,
+    PredictiveResidualAnomalyDetector,
+    PredictiveResidualAnomalyDetectorConfig,
+)
+from .clean_message_predictor import (
+    CleanMessagePredictor,
+    CleanMessagePredictorConfig,
+    masked_clean_prediction_loss,
 )
 
 __all__ = [
@@ -42,4 +49,9 @@ __all__ = [
     "LocalAnomalyEvidenceDetector",
     "LocalAnomalyEvidenceDetectorConfig",
     "masked_anomaly_bce_loss",
+    "PredictiveResidualAnomalyDetector",
+    "PredictiveResidualAnomalyDetectorConfig",
+    "CleanMessagePredictor",
+    "CleanMessagePredictorConfig",
+    "masked_clean_prediction_loss",
 ]

@@ -26,6 +26,7 @@ class DenseCleanBatch:
 
 @dataclass(frozen=True)
 class SharedAttackConfig:
+    protocol: str = "shared_operator_v1"
     node_rate: float = 0.2
     link_rate: float = 0.1
     drop_rate: float = 0.1
@@ -33,6 +34,9 @@ class SharedAttackConfig:
     operator: str = "norm_bounded_random"
     norm_matched: bool = False
     direction_namespace: str = "seen"
+    node_onset_min_fraction: float = 0.0
+    node_onset_max_fraction: float = 0.0
+    force_node_onset_at_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,7 @@ class AttackedMessageBatch:
     out_degree: np.ndarray
     episode_length: np.ndarray
     episode_token: tuple[str, ...]
+    node_onset_index: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -290,6 +295,78 @@ def apply_shared_operator(
     return messages + delta, delta
 
 
+def apply_shared_operator_v2(
+    messages: np.ndarray,
+    attack_mask: np.ndarray,
+    direction: np.ndarray,
+    epsilon: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rotate messages on their L2 sphere with an exact chord distance.
+
+    Node and link corruptions both call this function. The direction is
+    projected onto the tangent space of each message before applying the
+    rotation, so neither the message norm nor the requested perturbation
+    distance leaks the attack source.
+    """
+
+    messages = np.asarray(messages, dtype=np.float32)
+    mask = np.asarray(attack_mask, dtype=bool)
+    if mask.shape != messages.shape[:-1]:
+        raise ValueError("attack_mask must match message leading dimensions")
+    direction = np.asarray(direction, dtype=np.float32)
+    try:
+        direction = np.broadcast_to(direction, messages.shape)
+    except ValueError as exc:
+        raise ValueError("direction is not broadcastable to messages") from exc
+    distance = float(epsilon)
+    if distance < 0.0:
+        raise ValueError("epsilon must be non-negative")
+    if not mask.any() or distance == 0.0:
+        return messages.copy(), np.zeros_like(messages)
+
+    norm = np.linalg.norm(messages, axis=-1, keepdims=True)
+    attacked_norm = norm[mask]
+    if (attacked_norm <= 1e-6).any():
+        raise ValueError("cannot norm-preserve a nonzero attack on zero message")
+    if (distance > 2.0 * attacked_norm + 1e-6).any():
+        raise ValueError("epsilon exceeds the sphere chord diameter")
+
+    unit_message = messages / np.maximum(norm, 1e-6)
+    projected = direction - (
+        direction * unit_message
+    ).sum(axis=-1, keepdims=True) * unit_message
+    projected_norm = np.linalg.norm(projected, axis=-1, keepdims=True)
+
+    # Deterministic fallback for an exactly radial direction.
+    fallback_axis = np.argmin(np.abs(unit_message), axis=-1)
+    fallback = np.zeros_like(messages)
+    np.put_along_axis(
+        fallback,
+        fallback_axis[..., None],
+        1.0,
+        axis=-1,
+    )
+    fallback = fallback - (
+        fallback * unit_message
+    ).sum(axis=-1, keepdims=True) * unit_message
+    tangent = np.where(
+        projected_norm > 1e-6,
+        projected / np.maximum(projected_norm, 1e-6),
+        fallback / np.maximum(
+            np.linalg.norm(fallback, axis=-1, keepdims=True), 1e-6
+        ),
+    )
+
+    ratio = np.clip(distance / np.maximum(2.0 * norm, 1e-6), 0.0, 1.0)
+    angle = 2.0 * np.arcsin(ratio)
+    rotated = norm * (
+        np.cos(angle) * unit_message + np.sin(angle) * tangent
+    )
+    attacked = np.where(mask[..., None], rotated, messages)
+    delta = attacked - messages
+    return attacked.astype(np.float32), delta.astype(np.float32)
+
+
 def _validate_attack_config(cfg: SharedAttackConfig) -> None:
     for name in ("node_rate", "link_rate", "drop_rate"):
         value = float(getattr(cfg, name))
@@ -299,6 +376,16 @@ def _validate_attack_config(cfg: SharedAttackConfig) -> None:
         raise ValueError("epsilon must be non-negative")
     if cfg.operator not in SUPPORTED_OPERATORS:
         raise ValueError(f"unsupported shared operator: {cfg.operator}")
+    if cfg.protocol not in {"shared_operator_v1", "shared_operator_v2"}:
+        raise ValueError(f"unsupported attack protocol: {cfg.protocol}")
+    onset_min = float(cfg.node_onset_min_fraction)
+    onset_max = float(cfg.node_onset_max_fraction)
+    if not 0.0 <= onset_min <= 1.0:
+        raise ValueError("node_onset_min_fraction must be in [0, 1]")
+    if not 0.0 <= onset_max <= 1.0:
+        raise ValueError("node_onset_max_fraction must be in [0, 1]")
+    if onset_min > onset_max:
+        raise ValueError("node onset minimum cannot exceed maximum")
 
 
 def generate_shared_attack_batch(
@@ -320,6 +407,9 @@ def generate_shared_attack_batch(
         (batch_size, time_steps, sender_count, receiver_count), dtype=bool
     )
     drop = np.zeros_like(link)
+    node_onset = np.full(
+        (batch_size, sender_count), -1, dtype=np.int32
+    )
     node_direction = np.zeros(
         (batch_size, 1, sender_count, 1, message_dim), dtype=np.float32
     )
@@ -344,8 +434,26 @@ def generate_shared_attack_batch(
         attacked_sender = (
             event_rng.rand(sender_count) < float(cfg.node_rate)
         ) & sender_active
-        node[batch_index] = np.broadcast_to(
-            attacked_sender[None], (time_steps, sender_count)
+        episode_length = int(clean.episode_length[batch_index])
+        if cfg.protocol == "shared_operator_v1":
+            onset = np.zeros(sender_count, dtype=np.int32)
+        elif cfg.force_node_onset_at_start:
+            onset = np.zeros(sender_count, dtype=np.int32)
+        else:
+            onset_fraction = event_rng.uniform(
+                float(cfg.node_onset_min_fraction),
+                float(cfg.node_onset_max_fraction),
+                size=sender_count,
+            )
+            onset = np.floor(
+                onset_fraction * max(episode_length - 1, 0)
+            ).astype(np.int32)
+        node_onset[batch_index, attacked_sender] = onset[attacked_sender]
+        time_index = np.arange(time_steps, dtype=np.int32)[:, None]
+        node[batch_index] = (
+            attacked_sender[None]
+            & (time_index >= onset[None])
+            & (time_index < episode_length)
         )
         node_direction[batch_index, 0, :, 0] = _unit_directions(
             direction_rng,
@@ -367,19 +475,24 @@ def generate_shared_attack_batch(
         )
 
     node_edge = node[..., None] & valid
-    after_node, _ = apply_shared_operator(
+    operator_fn = (
+        apply_shared_operator_v2
+        if cfg.protocol == "shared_operator_v2"
+        else apply_shared_operator
+    )
+    after_node, _ = operator_fn(
         messages,
         node_edge,
         node_direction,
         float(cfg.epsilon),
     )
-    received, _ = apply_shared_operator(
+    received, _ = operator_fn(
         after_node,
         link,
         link_direction,
         float(cfg.epsilon),
     )
-    if cfg.norm_matched:
+    if cfg.norm_matched and cfg.protocol == "shared_operator_v1":
         clean_norm = np.linalg.norm(messages, axis=-1, keepdims=True)
         received_norm = np.linalg.norm(received, axis=-1, keepdims=True)
         rescaled = received * clean_norm / np.maximum(received_norm, 1e-6)
@@ -399,4 +512,5 @@ def generate_shared_attack_batch(
         out_degree=valid.sum(axis=3).astype(np.int16),
         episode_length=np.asarray(clean.episode_length, dtype=np.int32),
         episode_token=clean.episode_token,
+        node_onset_index=node_onset,
     )

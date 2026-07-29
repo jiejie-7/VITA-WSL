@@ -616,3 +616,62 @@ clean message 的 L2 范数约为 `10.0069`，自然标准差仅约 `2e-4`；固
 根据预先规定的 shortcut 停止规则，不继续扩大到每个 test seed 256 episodes，不进入 Recovery、Attention 或 PPO 接入，也不创建成功方法提交。阶段四代码和 pilot 结果只作为失败实验与可复现诊断保留。
 
 该结果暴露出当前研究问题的可辨识性缺口：当节点攻击从 episode 首帧起持续、检测器没有干净参考且不能读取其他 receiver 时，持久偏移在本地视角下可能与正常 sender 语义不可区分。后续若重新开启该方向，必须先修改观测假设，例如允许 episode 内攻击 onset、提供自监督预测残差，或把多 receiver 一致性放入集中训练教师；不能通过恢复来源标签、增大攻击范数或保留 norm shortcut 宣称成功。
+
+## 十五、阶段五：范数保持攻击与预测残差证据（未通过，停止）
+
+阶段五在不修改 RL 主路径的前提下验证三个修正：`shared_operator_v2`、随机节点攻击 onset 和 clean-message predictive residual。阶段四失败实现先以 `research(vita): record failed stage4 anomaly evidence diagnostic` 保存，阶段五继续复用相同的真实 128 维 clean rollout 与冻结 Stage 3 学生。
+
+### 15.1 协议与实现
+
+`shared_operator_v2` 将方向投影到消息球面的切空间，再按指定 chord distance 旋转消息。节点和链路均调用同一函数。真实 test seed1 上：
+
+```text
+最大消息范数误差：1.91e-6
+node-only 扰动距离：0.20000000
+link-only 扰动距离：0.20000000
+```
+
+节点攻击 onset 在 episode 的 20%-60% 区间独立采样，之后持续到 episode 结束；同一 sender 的全部出边共享攻击参数。链路攻击仍按 receiver-edge-time 独立，drop 单独处理。first-frame onset 仅用于额外评价。
+
+新增 clean message predictor，只用 clean rollout 自监督训练：
+
+`MSE(predicted_message, clean_message) + 0.25 * cosine_error`
+
+predictor 不使用绝对 sender ID 或 role。验证 MSE 为 `1.55e-5`，训练完成后完全冻结。Residual detector 只使用 received message、预测消息残差、cosine deviation、receiver context、本地历史与 valid/drop mask；优化接口只包含 `BCE(C)`，没有 N/L mask、clean message 或跨 receiver 输入。
+
+### 15.2 Pilot 协议
+
+```text
+train：seed 101/102，各32 episodes，共64
+validation：seed 201，32 episodes
+test：seed 1/2/3，各32 episodes
+predictor：12 epochs
+detector：10 epochs
+```
+
+对照包括 Oracle C、constant prior、time-only onset prior、norm probe、frame MLP、raw temporal、predictive residual temporal 和 previous-message residual。评价覆盖 seen、norm-matched、epsilon 0.1/0.3、未见方向、未见稀疏算子、early onset 和 first-frame onset。
+
+### 15.3 三 seed 结果
+
+| 方法 | C AUROC | 来源 AUROC | clean FPR |
+|---|---:|---:|---:|
+| Oracle C | 1.0000 | 0.9430 | 0.0000 |
+| Constant prior | 0.5000 | 0.2734 | 1.0000 |
+| Time-only prior | 0.6399 | 0.5834 | 0.3840 |
+| Norm probe | 0.5235 | 0.3471 | 0.7363 |
+| Frame MLP | 0.6321 | 0.5511 | 0.3982 |
+| Raw temporal | 0.6337 | 0.5649 | 0.3811 |
+| Predictive residual temporal | 0.6288 | 0.5585 | 0.4574 |
+| Previous-message residual | 0.6297 | 0.5522 | 0.3975 |
+
+Predictive residual 在 norm-matched、epsilon 0.1/0.3、未见方向和未见算子上的 C AUROC 分别为 `0.6288/0.6285/0.6293/0.6289/0.6288`。它没有超过 frame、raw temporal 或 time-only prior，说明主要信号来自预设 onset 时间分布，而不是预测残差。
+
+Predictive residual 接入冻结学生后，seen 来源/Node/clean-node Link AUROC 为 `0.5585/0.5659/0.5057`，与 Oracle 来源 AUROC `0.9430` 相差 `0.3845`。degree-1 与 degree>=2 来源 AUROC 为 `0.4959/0.5600`。early-onset 与 first-frame-onset 的 C AUROC 进一步降至 `0.5366/0.5019`，说明缺少足够 clean prefix 时仍不可辨识。
+
+验证集阈值为 `0.19`。seen 节点攻击检测率为 `93.39%`，但平均检出延迟约 `5.96` 步，同时 clean FPR 为 `45.74%`，因此该检出率没有实用意义。drop 时 Stage 3 节点状态保持率为 `1.0`，双攻击链路先验差约 `1.34e-4`。Detector ECE 为 `0.0062`，但低 ECE 不能弥补排序能力不足。
+
+### 15.4 停止决策
+
+阶段五只通过了 norm shortcut、ECE 和冻结哈希等工程门槛，没有通过 C、来源、Node、Link、Oracle gap 及相对对照优势门槛。根据预设规则，不扩大到每个 test seed 256 episodes，不接入 Recovery、Attention、Soft Gate 或 PPO，不创建成功 `feat` 提交。
+
+该实验说明随机 onset 虽提供 clean prefix，也引入了明显的 time-only 先验；predictor 在受到持续攻击后会逐渐用被攻击历史预测后续消息，使残差只在 onset 附近显著。后续若重新定义问题，需要先消除固定 onset 分布捷径，并为持续节点攻击提供不会被受攻击历史快速同化的正常模型锚点；不能继续通过增加 detector 容量或 epoch 修补当前方案。

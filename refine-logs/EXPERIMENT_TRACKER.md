@@ -1,8 +1,8 @@
 # VITA 实验跟踪表
 
 **更新时间**：2026-07-29
-**当前主线**：最终方法重构；阶段四真实消息异常证据学习未通过，已按 shortcut 规则停止
-**攻击协议**：node/link 内容攻击共享固定 L2 半径 `0.2` 的算子；edge drop `0.1` 独立；旧结果均标记为 legacy
+**当前主线**：最终方法重构；阶段五预测残差异常证据未通过，已按预设门槛停止
+**攻击协议**：Stage 5 使用范数保持、精确 L2 距离 `0.2` 的 shared_operator_v2；node 随机 onset 后持续，link 按边/时刻独立；旧结果均标记为 legacy
 
 状态说明：
 
@@ -89,6 +89,9 @@ JNL-201 路径：
 4. 阶段四使用真实 128 维消息完成 smoke 和 64/32/3x32 episode 中型诊断；Temporal C AUROC `0.4985`，来源 AUROC `0.5079`，未通过。
 5. Norm-only 在 seen 上达到 C/来源 AUROC `0.9891/0.9332`，但 norm-matched 后降至 `0.5065/0.5099`，确认属于范数捷径。
 6. 已停止阶段四，不扩大到 3x256，不接入 Recovery/Attention/PPO，不创建成功方法提交；下一步需要重新定义可观测性假设，而不是继续调 detector。
+7. 阶段五完成范数保持 shared_operator_v2、随机 onset、clean predictor 和 predictive residual；predictor 验证 MSE `1.55e-5`。
+8. Stage 5 predictive residual 的 C/来源 AUROC 为 `0.6288/0.5585`，低于 time-only 的 `0.6399/0.5834`；clean FPR `45.74%`，未通过。
+9. 已停止阶段五，不扩大到 3x256，不接入 RL。随机 onset 带来时间先验，持续攻击又会污染 predictor 历史，必须重新定义可观测锚点。
 
 ## H. 已退出当前主线的历史工作
 
@@ -102,3 +105,4 @@ JNL-201 路径：
 | JNL-R002 | 阶段二持久-瞬时归因 | `persistent_transient_factor_graph.py` + `diagnose_structural_source_identifiability.py` | DONE | 单帧来源 AUROC `0.5000`，时间+多接收者 AUROC `1.0000`；10% 噪声最差节点/链路 AUROC `0.9998/0.8993`；27 项阶段一/二定向测试通过；未接入 RL |
 | JNL-R003 | 阶段三集中教师到本地学生蒸馏 | `local_persistent_transient_student.py` + `train_local_attribution_student.py` | DONE | Soft-GRU 来源 AUROC `0.99979/0.99916/0.99751`（0/5/10%）；0% 教师差 `0.00020`；10% Node/Link `0.99940/0.90071`；3619 参数；未接入 RL |
 | JNL-R004 | 阶段四真实消息异常证据到冻结学生 | `local_anomaly_evidence_detector.py` + `collect_clean_communication_dataset.py` + `train_anomaly_evidence_detector.py` | FAILED | 真实消息 Temporal C/来源 AUROC `0.4985/0.5079`；Oracle 来源 `0.9987`；norm-only seen `0.9891/0.9332`，norm-matched `0.5065/0.5099`，确认 shortcut；student 哈希不变；按预设规则停止，未跑 3x256、未接入 RL |
+| JNL-R005 | 阶段五范数保持攻击与预测残差证据 | `clean_message_predictor.py` + `train_predictive_residual_anomaly_detector.py` | FAILED | predictor 验证 MSE `1.55e-5`；C/来源/Node/Link AUROC `0.6288/0.5585/0.5659/0.5057`；time-only C `0.6399`；clean FPR `45.74%`；student/predictor 哈希不变；未跑 3x256、未接入 RL |

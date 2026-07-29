@@ -58,11 +58,17 @@ class DetectorMetricAccumulator:
         self,
         batch: AttackedMessageBatch,
         probability: np.ndarray,
+        evaluation_mask: np.ndarray | None = None,
     ) -> None:
         probability = np.asarray(probability, dtype=np.float32)
         if probability.shape != batch.anomaly_label.shape:
             raise ValueError("detector probability shape does not match labels")
         observed = batch.observed_edge_mask
+        if evaluation_mask is not None:
+            evaluation_mask = np.asarray(evaluation_mask, dtype=bool)
+            if evaluation_mask.shape != observed.shape:
+                raise ValueError("evaluation_mask shape does not match labels")
+            observed = observed & evaluation_mask
         node_edge = np.broadcast_to(
             batch.node_attack_mask[..., None], observed.shape
         )
