@@ -156,6 +156,8 @@ class _ValueRolloutCapture(_CleanRolloutCapture):
             "edge_drop_mask",
             "edge_corrupt_mask",
             "edge_utility",
+            "edge_attention_weight",
+            "edge_value_contribution",
         }
         missing = sorted(required.difference(debug))
         if missing:
@@ -192,6 +194,8 @@ class _ValueRolloutCapture(_CleanRolloutCapture):
         edge_drop = shaped("edge_drop_mask")
         edge_corrupt = shaped("edge_corrupt_mask")
         old_utility = shaped("edge_utility")
+        edge_attention = shaped("edge_attention_weight")
+        edge_contribution = shaped("edge_value_contribution")
 
         safe_index = np.clip(selected_index[..., 0], 0, max_neighbors - 1)
         gather_message = safe_index[..., None, None]
@@ -253,6 +257,12 @@ class _ValueRolloutCapture(_CleanRolloutCapture):
                     "old_utility": gather_edge(old_utility)[env_index].astype(
                         np.float32, copy=True
                     ),
+                    "selected_attention": gather_edge(edge_attention)[
+                        env_index
+                    ].astype(np.float32, copy=True),
+                    "selected_value_contribution": gather_edge(edge_contribution)[
+                        env_index
+                    ].astype(np.float32, copy=True),
                 }
             )
 
@@ -294,13 +304,20 @@ class _ValueRolloutCapture(_CleanRolloutCapture):
             "edge_drop",
             "edge_corrupt",
             "old_utility",
+            "selected_attention",
+            "selected_value_contribution",
         )
         scalars = {
             name: np.zeros_like(
                 sample_valid,
                 dtype=(
                     np.float32
-                    if name in {"log_prob_delta", "state_value"}
+                    if name in {
+                        "log_prob_delta",
+                        "state_value",
+                        "selected_attention",
+                        "selected_value_contribution",
+                    }
                     else np.uint8
                 ),
             )

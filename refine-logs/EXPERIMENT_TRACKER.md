@@ -95,6 +95,8 @@ JNL-201 路径：
 10. JNL-R006 已完成冻结 Full 的随机单边反事实价值诊断：三个 seed 各 32 episodes，只增加一次批量 masked forward，参数哈希保持不变。
 11. R006 使用真实 centralized observation、独立 recurrent critic state 和标准化 GAE 后，recurrent value 三 seed 平均 Spearman/AUROC 为 `-0.01912/0.49112`，低于门槛 `0.25/0.65`；旧代理结果只作审计保留。
 12. 已按硬门控停止 R007 分布式摘要和 R008 RL 路由实现；不再修补该价值标签，下一步回到 canonical Full 的多 seed、核心消融和强 baseline。
+13. R006 实现审计确认原标签尺度存在缺陷：512 样本原尺度/缩放后过拟合 Spearman 为 `0.04079/0.66619`；但 sender-aware GRU 跨 seed Spearman/AUROC 仍仅 `-0.00148/0.49583`。
+14. Attention 与绝对干预影响 Spearman 为 `0.10807`，高/低 Attention 四分位平均影响比约 `127.24`；屏蔽索引有效，但价值信号高度稀疏重尾。停止决定不变。
 
 ## H. 已退出当前主线的历史工作
 
@@ -109,6 +111,6 @@ JNL-201 路径：
 | JNL-R003 | 阶段三集中教师到本地学生蒸馏 | `local_persistent_transient_student.py` + `train_local_attribution_student.py` | DONE | Soft-GRU 来源 AUROC `0.99979/0.99916/0.99751`（0/5/10%）；0% 教师差 `0.00020`；10% Node/Link `0.99940/0.90071`；3619 参数；未接入 RL |
 | JNL-R004 | 阶段四真实消息异常证据到冻结学生 | `local_anomaly_evidence_detector.py` + `collect_clean_communication_dataset.py` + `train_anomaly_evidence_detector.py` | FAILED | 真实消息 Temporal C/来源 AUROC `0.4985/0.5079`；Oracle 来源 `0.9987`；norm-only seen `0.9891/0.9332`，norm-matched `0.5065/0.5099`，确认 shortcut；student 哈希不变；按预设规则停止，未跑 3x256、未接入 RL |
 | JNL-R005 | 阶段五范数保持攻击与预测残差证据 | `clean_message_predictor.py` + `train_predictive_residual_anomaly_detector.py` | FAILED | predictor 验证 MSE `1.55e-5`；C/来源/Node/Link AUROC `0.6288/0.5585/0.5659/0.5057`；time-only C `0.6399`；clean FPR `45.74%`；student/predictor 哈希不变；未跑 3x256、未接入 RL |
-| JNL-R006 | 冻结 Full 的随机单边消息价值诊断 | `stochastic_message_value.py` + `collect_sampled_message_value_dataset.py` + `train_sampled_message_value.py` | FAILED | seed101/102/103 各 32 episodes；真实 centralized recurrent critic + 标准化 GAE 下平均 Spearman `-0.01912`、符号 AUROC `0.49112`，均未过 `0.25/0.65`；参数哈希不变；停止 R007/R008 |
+| JNL-R006 | 冻结 Full 的随机单边消息价值诊断 | `stochastic_message_value.py` + `collect_sampled_message_value_dataset.py` + `train_sampled_message_value.py` | FAILED | 三 seed正式 Spearman/AUROC `-0.01912/0.49112`；补充审计发现标签尺度缺陷，但缩放后过拟合仅 `0.66619`，sender-aware 跨 seed `-0.00148/0.49583`；停止 R007/R008 |
 | JNL-R007 | 一步延迟低带宽跨接收者摘要 | 未实现 | CUT | R006 前置价值证据不可学习，按预设门控不实现、不运行 |
 | JNL-R008 | 时空价值路由 RL smoke/pilot | 未实现 | CUT | R006 未通过，不接入 Agent/Recovery/Attention/PPO 主路径 |

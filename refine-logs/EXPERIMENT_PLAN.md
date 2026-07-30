@@ -718,3 +718,27 @@ R006 触发预先规定的失败门控，结论为：当前随机单边动作对
 `runs/structural_attribution/stage6_message_value/formal_true_critic/`
 
 审计中先运行的 return-to-go 代理与 dummy-state critic 结果分别保留在 `formal/` 和 `formal_gae/`，但都不作为最终门控依据。
+
+### 16.4 实现有效性补充审计
+
+为排除 R006 失败来自实现错误，又完成一次不接入 RL 的有界审计：512 固定样本过拟合、receiver-sender 独立状态和 Attention-干预对齐。
+
+首先确认原训练存在真实的优化尺度缺陷。正式标签的绝对值中位数仅 `3.37e-6`，90% 分位 `5.51e-5`，而少量离群值把标准差拉到 `8.80e-3`。在 512 个固定样本上，原尺度 Smooth-L1 训练后的 Spearman 仅为 `0.04079`；只做常数尺度放大并保持排序后提高到 `0.66619`，但仍未达到预设的 `0.9` 过拟合检查线。这说明原实现容易零输出坍塌，但标签本身也不是当前局部输入的稳定函数。
+
+随后使用同一缩放规则，在 seed101 训练、seed102 测试：
+
+| 模型 | 跨 seed Spearman | 符号 AUROC |
+|---|---:|---:|
+| Frame MLP | -0.00327 | 0.49609 |
+| Receiver-level GRU | 0.01212 | 0.50499 |
+| Receiver-sender 独立状态 GRU | -0.00148 | 0.49583 |
+
+sender-aware 状态没有改善跨 seed 泛化，因此随机 sender 共用历史不是主要失败原因。
+
+最后在 8 个新 episode、`4200` 个有效样本上检查 Attention 与实际干预。Attention 和 `abs(delta_log_pi)` 的 Spearman 为 `0.10807`；最高四分位 Attention 边的平均影响为 `0.004611`，最低四分位为 `3.62e-5`，比值约 `127.24`。这证明边屏蔽和 Attention 索引总体对齐，但关系高度重尾，少量高权重边贡献大，多数随机边的动作影响接近零。
+
+最终判断：R006 确实包含标签尺度实现缺陷，但修正尺度和 sender-aware 状态后仍无法跨 seed 预测有符号消息价值。失败主因是 `GAE * delta_log_pi` 对局部输入而言噪声过大且极度稀疏，而不是简单代码错位。该审计不改变停止 R007/R008 的决定。
+
+审计结果：
+
+`runs/structural_attribution/stage6_message_value/audit/final_result.json`
