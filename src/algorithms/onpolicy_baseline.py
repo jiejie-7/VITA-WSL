@@ -299,6 +299,19 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
         args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]
         args += ["--vita_message_recovery_good_quality_threshold", str(_as_float(model_cfg.get("message_recovery_good_quality_threshold", 0.8), name="model.message_recovery_good_quality_threshold"))]
+        if bool(model_cfg.get("enable_online_spatiotemporal_attribution", False)):
+            _flag_store_true(args, "vita_enable_online_spatiotemporal_attribution", True)
+        if bool(model_cfg.get("freeze_message_representation", False)):
+            _flag_store_true(args, "vita_freeze_message_representation", True)
+        args += ["--vita_clean_predictor_checkpoint", str(model_cfg.get("clean_predictor_checkpoint", ""))]
+        args += ["--vita_online_residual_threshold", str(_as_float(model_cfg.get("online_residual_threshold", 0.08221648901700976), name="model.online_residual_threshold"))]
+        args += ["--vita_online_link_attack_prob", str(_as_float(model_cfg.get("online_link_attack_prob", 0.1), name="model.online_link_attack_prob"))]
+        args += ["--vita_online_false_positive_rate", str(_as_float(model_cfg.get("online_false_positive_rate", 0.01), name="model.online_false_positive_rate"))]
+        args += ["--vita_online_min_total_availability", str(_as_float(model_cfg.get("online_min_total_availability", 1e-4), name="model.online_min_total_availability"))]
+        args += [
+            "--vita_online_summary_confidence_reports",
+            str(_as_int(model_cfg.get("online_summary_confidence_reports", 3), name="model.online_summary_confidence_reports")),
+        ]
         _append_vita_belief_router_args(args, model_cfg)
 
         trust_warmup = _as_int(train_cfg.get("trust_warmup_updates", 0), name="train.trust_warmup_updates")
@@ -362,6 +375,7 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
     eval_interval = _as_int(train_cfg.get("eval_interval_updates", 0), name="train.eval_interval_updates")
     eval_episodes = _as_int(train_cfg.get("eval_episodes", 0), name="train.eval_episodes")
     eval_only = bool(onpolicy_cfg.get("eval_only", False))
+    warm_start_model_dir = onpolicy_cfg.get("warm_start_model_dir")
     if eval_only:
         model_dir = onpolicy_cfg.get("model_dir")
         if not model_dir:
@@ -370,10 +384,13 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         _flag_store_true(args, "eval_only", True)
         args += ["--model_dir", str(model_dir)]
         args += ["--eval_episodes", str(max(1, eval_episodes))]
-    elif eval_interval > 0 and eval_episodes > 0:
-        _flag_store_true(args, "use_eval", True)
-        args += ["--eval_interval", str(eval_interval)]
-        args += ["--eval_episodes", str(eval_episodes)]
+    else:
+        if warm_start_model_dir:
+            args += ["--model_dir", str(warm_start_model_dir)]
+        if eval_interval > 0 and eval_episodes > 0:
+            _flag_store_true(args, "use_eval", True)
+            args += ["--eval_interval", str(eval_interval)]
+            args += ["--eval_episodes", str(eval_episodes)]
 
     return args
 
@@ -579,6 +596,19 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
         args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]
         args += ["--vita_message_recovery_good_quality_threshold", str(_as_float(model_cfg.get("message_recovery_good_quality_threshold", 0.8), name="model.message_recovery_good_quality_threshold"))]
+        if bool(model_cfg.get("enable_online_spatiotemporal_attribution", False)):
+            _flag_store_true(args, "vita_enable_online_spatiotemporal_attribution", True)
+        if bool(model_cfg.get("freeze_message_representation", False)):
+            _flag_store_true(args, "vita_freeze_message_representation", True)
+        args += ["--vita_clean_predictor_checkpoint", str(model_cfg.get("clean_predictor_checkpoint", ""))]
+        args += ["--vita_online_residual_threshold", str(_as_float(model_cfg.get("online_residual_threshold", 0.08221648901700976), name="model.online_residual_threshold"))]
+        args += ["--vita_online_link_attack_prob", str(_as_float(model_cfg.get("online_link_attack_prob", 0.1), name="model.online_link_attack_prob"))]
+        args += ["--vita_online_false_positive_rate", str(_as_float(model_cfg.get("online_false_positive_rate", 0.01), name="model.online_false_positive_rate"))]
+        args += ["--vita_online_min_total_availability", str(_as_float(model_cfg.get("online_min_total_availability", 1e-4), name="model.online_min_total_availability"))]
+        args += [
+            "--vita_online_summary_confidence_reports",
+            str(_as_int(model_cfg.get("online_summary_confidence_reports", 3), name="model.online_summary_confidence_reports")),
+        ]
         _append_vita_belief_router_args(args, model_cfg)
 
         trust_warmup = _as_int(train_cfg.get("trust_warmup_updates", 0), name="train.trust_warmup_updates")

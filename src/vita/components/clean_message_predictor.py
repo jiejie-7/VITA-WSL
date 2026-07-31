@@ -117,6 +117,7 @@ class CleanMessagePredictor(nn.Module):
         initial_hidden_state: torch.Tensor | None = None,
         initial_last_message: torch.Tensor | None = None,
         initial_history_available: torch.Tensor | None = None,
+        history_update_mask: torch.Tensor | None = None,
     ) -> Dict[str, torch.Tensor]:
         if message.ndim != 5 or message.size(-1) != self.cfg.message_dim:
             raise ValueError(
@@ -136,6 +137,18 @@ class CleanMessagePredictor(nn.Module):
         valid = torch.nan_to_num(valid_edge_mask.float()).clamp(0.0, 1.0)
         dropped = torch.nan_to_num(drop_mask.float()).clamp(0.0, 1.0) * valid
         observed = valid * (1.0 - dropped)
+        if history_update_mask is None:
+            history_update = observed
+        else:
+            if history_update_mask.shape != message.shape[:-1]:
+                raise ValueError(
+                    "history_update_mask shape does not match message"
+                )
+            history_update = (
+                torch.nan_to_num(history_update_mask.float())
+                .clamp(0.0, 1.0)
+                * observed
+            )
         context_feature = self.context_encoder(context)
 
         batch, time, sender, receiver, _ = message.shape
@@ -181,6 +194,7 @@ class CleanMessagePredictor(nn.Module):
             predictions.append(prediction)
             prediction_masks.append(prediction_mask)
 
+            update_t = history_update[:, time_index]
             update_feature = torch.cat(
                 (
                     self.message_encoder(message[:, time_index]),
@@ -193,15 +207,15 @@ class CleanMessagePredictor(nn.Module):
                 hidden.reshape(pair_count, self.cfg.hidden_dim),
             ).reshape(hidden_shape)
             hidden = torch.where(
-                (observed_t > 0.5).unsqueeze(-1), candidate, hidden
+                (update_t > 0.5).unsqueeze(-1), candidate, hidden
             )
             last_message = torch.where(
-                (observed_t > 0.5).unsqueeze(-1),
+                (update_t > 0.5).unsqueeze(-1),
                 message[:, time_index],
                 last_message,
             )
             history_available = torch.maximum(
-                history_available, observed_t
+                history_available, update_t
             )
             hidden_states.append(hidden)
 
@@ -211,10 +225,105 @@ class CleanMessagePredictor(nn.Module):
                 prediction_masks, dim=1
             ),
             "observed_edge_mask": observed,
+            "history_update_mask": history_update,
             "hidden_states": torch.stack(hidden_states, dim=1),
             "final_hidden_state": hidden,
             "final_last_message": last_message,
             "final_history_available": history_available,
+        }
+
+    def adaptive_step(
+        self,
+        message: torch.Tensor,
+        receiver_context: torch.Tensor,
+        observed_mask: torch.Tensor,
+        hidden_state: torch.Tensor,
+        last_message: torch.Tensor,
+        history_available: torch.Tensor,
+        *,
+        residual_threshold: float,
+    ) -> Dict[str, torch.Tensor]:
+        """Predict one step and quarantine high-residual history updates."""
+
+        if message.ndim != 3 or message.size(-1) != self.cfg.message_dim:
+            raise ValueError("message must have shape [batch, sender, message_dim]")
+        batch, sender, _ = message.shape
+        if receiver_context.shape != (batch, self.cfg.receiver_context_dim):
+            raise ValueError("receiver_context has invalid shape")
+        if observed_mask.shape not in {
+            (batch, sender),
+            (batch, sender, 1),
+        }:
+            raise ValueError("observed_mask has invalid shape")
+        if hidden_state.shape != (batch, sender, self.cfg.hidden_dim):
+            raise ValueError("hidden_state has invalid shape")
+        if last_message.shape != message.shape:
+            raise ValueError("last_message has invalid shape")
+        if history_available.shape not in {
+            (batch, sender),
+            (batch, sender, 1),
+        }:
+            raise ValueError("history_available has invalid shape")
+        if float(residual_threshold) < 0.0:
+            raise ValueError("residual_threshold must be non-negative")
+
+        message = torch.nan_to_num(message.float())
+        context = torch.nan_to_num(receiver_context.float())
+        observed = torch.nan_to_num(observed_mask.float()).reshape(
+            batch, sender
+        ).clamp(0.0, 1.0)
+        available = torch.nan_to_num(history_available.float()).reshape(
+            batch, sender
+        ).clamp(0.0, 1.0)
+        hidden = torch.nan_to_num(hidden_state.float())
+        previous = torch.nan_to_num(last_message.float())
+        context_feature = self.context_encoder(context).unsqueeze(1).expand(
+            -1, sender, -1
+        )
+        prediction_feature = torch.cat((hidden, context_feature), dim=-1)
+        delta = self.delta_head(prediction_feature)
+        cold_start = self.cold_start_head(context_feature)
+        prediction = torch.where(
+            (available > 0.5).unsqueeze(-1),
+            previous + delta,
+            cold_start,
+        )
+        residual_score = torch.linalg.vector_norm(
+            message - prediction, dim=-1
+        )
+        prediction_available = observed * available
+        update_mask = observed * torch.where(
+            available > 0.5,
+            (residual_score <= float(residual_threshold)).to(observed.dtype),
+            torch.ones_like(observed),
+        )
+        update_feature = torch.cat(
+            (self.message_encoder(message), context_feature), dim=-1
+        )
+        candidate = self.temporal_encoder(
+            update_feature.reshape(batch * sender, -1),
+            hidden.reshape(batch * sender, self.cfg.hidden_dim),
+        ).reshape_as(hidden)
+        next_hidden = torch.where(
+            (update_mask > 0.5).unsqueeze(-1), candidate, hidden
+        )
+        next_last = torch.where(
+            (update_mask > 0.5).unsqueeze(-1), message, previous
+        )
+        next_available = torch.maximum(available, update_mask)
+        anomaly_evidence = (
+            (residual_score > float(residual_threshold)).to(message.dtype)
+            * prediction_available
+        )
+        return {
+            "predicted_message": prediction,
+            "prediction_available_mask": prediction_available.unsqueeze(-1),
+            "residual_score": residual_score.unsqueeze(-1),
+            "anomaly_evidence": anomaly_evidence.unsqueeze(-1),
+            "history_update_mask": update_mask.unsqueeze(-1),
+            "final_hidden_state": next_hidden,
+            "final_last_message": next_last,
+            "final_history_available": next_available.unsqueeze(-1),
         }
 
 

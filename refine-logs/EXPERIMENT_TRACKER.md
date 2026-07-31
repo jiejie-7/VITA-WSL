@@ -1,7 +1,7 @@
 # VITA 实验跟踪表
 
-**更新时间**：2026-07-30
-**当前主线**：JNL-R006 随机单边消息价值诊断未通过；按预设门槛停止 R007/R008，回到 canonical Full 实验收尾
+**更新时间**：2026-08-01
+**当前主线**：R009 paired pilot 已失败并停止扩展；时空来源路由虽显著降低攻击消息泄漏，但任务 AUC 低于同预算 control，下一步回到 canonical Full 路线
 **攻击协议**：R006 使用范数保持、精确弦长 `0.2` 的 shared_operator_v2；node 整局持续且影响全部出边，link 按边/时刻独立，drop 单独处理；旧结果均标记为 legacy
 
 状态说明：
@@ -97,6 +97,15 @@ JNL-201 路径：
 12. 已按硬门控停止 R007 分布式摘要和 R008 RL 路由实现；不再修补该价值标签，下一步回到 canonical Full 的多 seed、核心消融和强 baseline。
 13. R006 实现审计确认原标签尺度存在缺陷：512 样本原尺度/缩放后过拟合 Spearman 为 `0.04079/0.66619`；但 sender-aware GRU 跨 seed Spearman/AUROC 仍仅 `-0.00148/0.49583`。
 14. Attention 与绝对干预影响 Spearman 为 `0.10807`，高/低 Attention 四分位平均影响比约 `127.24`；屏蔽索引有效，但价值信号高度稀疏重尾。停止决定不变。
+15. F0/F1 验证了 clean sender 消息在不同 receiver 间完全一致；Oracle 残差的共模-差模来源 AUROC 为 `0.98725`，证明该结构在有可靠异常证据时可用。
+16. F2 证明 predictor history 污染是主要瓶颈：不隔离/Oracle 隔离的来源 AUROC 为 `0.91535/0.96531`。
+17. F3a 使用干净数据 p99 残差阈值进行无标签自隔离，来源 AUROC `0.97178`，但正常节点错误隔离率 `26.53%`、检测延迟 `3.76` 步，未通过。
+18. F3b 初次墙钟延迟为 `4.64` 步，但该口径把 sender 不在通信图、没有消息可过滤的时间也计为延迟。按首次可见攻击消息重算后，检测率 `99.38%`、平均延迟 `0.41` 步、检测前暴露 `0.39` 条；onset 后第 0/1/2 步恶意消息可用度上界为 `24.8%/9.4%/2.7%`。
+19. 使用独立攻击随机种子确认后，可见攻击检测率 `98.79%`、平均延迟 `0.33` 步、检测前暴露 `0.30` 条、错误隔离率 `2.21%`，且旧墙钟延迟也为 `2.00` 步。F3b 离线上界通过；下一步只做延迟、量化且受攻击摘要验证。
+20. F3c 真实分布式摘要将来源 AUROC 从本地时序的 `0.89740` 提高到 `0.96869`，错误隔离从 `12.22%` 降至 `2.37%`，相对打乱摘要高 `0.32040`，开销 `5.33 bytes/agent/step`。相对本地增量 `0.07129 < 0.10`、检测率 `93.92% < 95%`，因此不视为最终成功；但按效应量、负对照和开销改判为 `CONDITIONAL`，只允许最小冻结在线验证。
+21. 在线 eval-only 接入已完成：162 项测试通过；canonical Full actor 与冻结 clean predictor 可兼容加载；两次 1-episode SC2 smoke 均退出码 `0`。第二次 smoke 的摘要开销为 `4.984 bytes/agent/step`（原消息的 `0.973%`）；2,171 条可见边的方向性诊断来源/节点/干净节点链路 AUROC 为 `0.9952/0.9955/0.9243`，正常误隔离 `2.36%`。单 episode 胜率不作结论；下一步固定为 32-episode paired frozen evaluation。
+22. 32-episode paired frozen evaluation 已完成：online/control 胜率均为 `0.78125`，平均 episode reward 为 `19.6108/19.4496`；online 摘要开销 `6.088 bytes/agent/step`（`1.189%`）。同一首个捕获 episode 中，online/control 的节点攻击消息保留权重为 `5.90%/99.24%`；online 正常消息保留 `96.90%`、可信节点链路受损消息保留 `94.66%`。结论是过滤机制生效且冻结任务性能未退化，但尚无胜率增益；只允许进入 100K PPO 状态/梯度 smoke。
+23. R008 100K PPO smoke 已完成。随机初始化版本虽有限但因冻结 predictor 与随机 actor/comm 表征失配而无效；改用 canonical Full checkpoint warm-start，并冻结 actor/comm encoder 后，32 updates / `102.4K` steps 全程有限。平均 availability `0.7783`，攻击节点消息 availability `0.0407`，节点风险间隔 `0.9249`，actor gradient `0.0469-0.0543`；有效 FPS `148.44`，相对 Full 约下降 `11.6%`；摘要 `5.65 bytes/agent/step`，为原消息 `1.10%`。该结果仅证明训练接入稳定且未坍塌，不证明任务性能提升；下一步必须做公平 1M paired pilot。
 
 ## H. 已退出当前主线的历史工作
 
@@ -112,5 +121,11 @@ JNL-201 路径：
 | JNL-R004 | 阶段四真实消息异常证据到冻结学生 | `local_anomaly_evidence_detector.py` + `collect_clean_communication_dataset.py` + `train_anomaly_evidence_detector.py` | FAILED | 真实消息 Temporal C/来源 AUROC `0.4985/0.5079`；Oracle 来源 `0.9987`；norm-only seen `0.9891/0.9332`，norm-matched `0.5065/0.5099`，确认 shortcut；student 哈希不变；按预设规则停止，未跑 3x256、未接入 RL |
 | JNL-R005 | 阶段五范数保持攻击与预测残差证据 | `clean_message_predictor.py` + `train_predictive_residual_anomaly_detector.py` | FAILED | predictor 验证 MSE `1.55e-5`；C/来源/Node/Link AUROC `0.6288/0.5585/0.5659/0.5057`；time-only C `0.6399`；clean FPR `45.74%`；student/predictor 哈希不变；未跑 3x256、未接入 RL |
 | JNL-R006 | 冻结 Full 的随机单边消息价值诊断 | `stochastic_message_value.py` + `collect_sampled_message_value_dataset.py` + `train_sampled_message_value.py` | FAILED | 三 seed正式 Spearman/AUROC `-0.01912/0.49112`；补充审计发现标签尺度缺陷，但缩放后过拟合仅 `0.66619`，sender-aware 跨 seed `-0.00148/0.49583`；停止 R007/R008 |
-| JNL-R007 | 一步延迟低带宽跨接收者摘要 | 未实现 | CUT | R006 前置价值证据不可学习，按预设门控不实现、不运行 |
-| JNL-R008 | 时空价值路由 RL smoke/pilot | 未实现 | CUT | R006 未通过，不接入 Agent/Recovery/Attention/PPO 主路径 |
+| JNL-R007 | 一步延迟低带宽跨接收者摘要 | `diagnose_delayed_quantized_summary_attribution.py` | CONDITIONAL | 来源 AUROC `0.96869`，相对打乱 `+0.32040`，错误隔离 `2.37%`，开销 `1.04%`；未过原 `+0.10/95%` 严格门槛，仅允许冻结在线验证 |
+| JNL-R008 | 时空来源条件路由在线 smoke | eval 配置 + `vita_mmm2_spatiotemporal_value_routing_warmstart_smoke100k_comm9_n5.yaml` | DONE | frozen paired 胜率均 `0.78125`；warm-start 100K 全程有限，availability `0.7783`、攻击节点泄漏 `0.0407`、FPS `148.44`、摘要开销 `1.10%`；通过工程 smoke，不代表优于 Full |
+| JNL-R009 | 同 checkpoint、同预算的 1M paired pilot | warm-start smoke 配置 + CLI `updates=313`、双方冻结 actor/comm encoder | FAILED | online/control 均完成 `1.0016M`；AUC `0.7222/0.7986`，均值 `0.725/0.800`，tail-5 `0.775/0.800`。online 正常消息可用度 `97.13%`、攻击节点泄漏 `4.78%`、可恢复链路可用度 `94.83%`，但任务 AUC 下降 `0.0764`，触发停止门槛，不进入 3.5M/10M |
+| JNL-R011 | F0/F1 广播一致性与共模-差模上界 | `diagnose_common_differential_attribution.py` | DONE | clean receiver 间最大偏差 `0`；三 seed Oracle 来源 AUROC `0.98725` |
+| JNL-R012 | F2 predictor history 污染诊断 | `diagnose_quarantined_predictor_attribution.py` | DONE | 不隔离/Oracle 隔离来源 AUROC `0.91535/0.96531`；确认攻击历史污染 |
+| JNL-R013 | F3a 无标签自隔离 | `diagnose_self_quarantine_attribution.py` | FAILED | 来源 AUROC `0.97178`，但正常节点错误隔离 `26.53%`、检测延迟 `3.76` 步 |
+| JNL-R014 | F3b 自隔离加持久-瞬时滤波 | `diagnose_temporal_self_quarantine_attribution.py` | DONE | 独立攻击种子：来源 AUROC `0.99654`、错误隔离 `2.21%`、可见攻击检测率 `98.79%`、首次可见延迟 `0.33` 步、暴露 `0.30` 条 |
+| JNL-R015 | F3c 一步延迟量化受攻击摘要 | `diagnose_delayed_quantized_summary_attribution.py` | CONDITIONAL | 来源 AUROC `0.96869`，相对本地 `+0.07129`、相对打乱 `+0.32040`；错误隔离 `2.37%`；检测率 `93.92%`；开销 `1.04%`；未过固定门槛，但允许最小冻结在线验证 |

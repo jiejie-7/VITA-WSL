@@ -17,6 +17,10 @@ from src.vita.components.persistent_transient_factor_graph import (
     PersistentTransientFactorGraph,
     PersistentTransientFactorGraphConfig,
 )
+from src.vita.components.online_spatiotemporal_attribution import (
+    OnlineSpatiotemporalAttribution,
+    OnlineSpatiotemporalAttributionConfig,
+)
 
 
 class PersistentTransientFactorGraphTests(unittest.TestCase):
@@ -126,6 +130,72 @@ class PersistentTransientFactorGraphTests(unittest.TestCase):
             torch.full((5,), 0.1),
             atol=1e-4,
             rtol=1e-4,
+        )
+
+    def test_online_step_matches_two_channel_factor_graph(self) -> None:
+        config = OnlineSpatiotemporalAttributionConfig(
+            link_attack_prob=0.1,
+            false_positive_rate=0.01,
+            false_negative_rate=0.0,
+        )
+        online = OnlineSpatiotemporalAttribution(config)
+        teacher = self._teacher(
+            false_positive_rate=0.01,
+            false_negative_rate=0.0,
+        )
+        prior = torch.rand(3, 4, 1).clamp(0.05, 0.95)
+        local = torch.randint(0, 2, prior.shape).float()
+        observed = torch.randint(0, 2, prior.shape).float()
+        summary = torch.rand_like(prior)
+        confidence = torch.rand_like(prior)
+        result = online(
+            prior,
+            local,
+            observed,
+            summary,
+            confidence,
+        )
+        evidence = torch.stack((local, summary), dim=-1).reshape(
+            3, 1, 4, 2
+        )
+        valid = torch.stack((observed, confidence), dim=-1).reshape(
+            3, 1, 4, 2
+        )
+        expected = teacher(
+            evidence,
+            valid,
+            initial_node_posterior=prior.squeeze(-1),
+        )
+        torch.testing.assert_close(
+            result["node_posterior"].squeeze(-1),
+            expected["node_posterior"][:, 0],
+        )
+        torch.testing.assert_close(
+            result["edge_posterior"].squeeze(-1),
+            expected["edge_posterior"][:, 0, :, 0],
+        )
+
+    def test_online_step_missing_local_uses_summary_only(self) -> None:
+        online = OnlineSpatiotemporalAttribution()
+        prior = torch.full((1, 1, 1), 0.2)
+        missing = torch.zeros_like(prior)
+        high_summary = online(
+            prior,
+            missing,
+            missing,
+            torch.ones_like(prior),
+            torch.ones_like(prior),
+        )
+        no_summary = online(
+            prior,
+            missing,
+            missing,
+            missing,
+            missing,
+        )
+        self.assertGreater(
+            float(high_summary["node_posterior"]),
+            float(no_summary["node_posterior"]),
         )
 
     def test_teacher_interface_cannot_accept_source_masks(self) -> None:

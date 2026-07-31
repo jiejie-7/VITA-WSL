@@ -478,6 +478,22 @@ def get_config():
                         help="Temperature mapping reconstruction error to confidence target.")
     parser.add_argument("--vita_message_recovery_good_quality_threshold", type=float, default=0.8,
                         help="Quality threshold used only to split good/bad recovery diagnostics.")
+    parser.add_argument("--vita_enable_online_spatiotemporal_attribution", action="store_true", default=False,
+                        help="Use frozen residual evidence and delayed cross-receiver summaries for routing.")
+    parser.add_argument("--vita_freeze_message_representation", action="store_true", default=False,
+                        help="Freeze actor and communication encoders during warm-start fine-tuning.")
+    parser.add_argument("--vita_clean_predictor_checkpoint", type=str, default="",
+                        help="Frozen clean-message predictor checkpoint used by online attribution.")
+    parser.add_argument("--vita_online_residual_threshold", type=float, default=0.08221648901700976,
+                        help="Residual threshold calibrated by the F3c offline diagnostic.")
+    parser.add_argument("--vita_online_link_attack_prob", type=float, default=0.1,
+                        help="Transient link prior used by online Bayesian attribution.")
+    parser.add_argument("--vita_online_false_positive_rate", type=float, default=0.01,
+                        help="False-positive likelihood assumed for local and summary evidence.")
+    parser.add_argument("--vita_online_min_total_availability", type=float, default=1e-4,
+                        help="Abstain from communication below this total safe availability.")
+    parser.add_argument("--vita_online_summary_confidence_reports", type=int, default=3,
+                        help="Number of independent reports required for full summary confidence.")
 
     # VITA schedule (in 'updates', i.e., PPO updates/episodes in on-policy terms).
     parser.add_argument("--vita_trust_warmup_updates", type=int, default=0)

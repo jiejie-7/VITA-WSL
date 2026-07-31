@@ -16,6 +16,9 @@ def _apply_runtime_overrides(
     model_dir: str | None = None,
     eval_episodes: int | None = None,
     recovery_mode: str | None = None,
+    updates: int | None = None,
+    disable_online_attribution: bool = False,
+    freeze_message_representation: bool = False,
 ) -> dict:
     effective_cfg = copy.deepcopy(cfg)
     if seed is not None:
@@ -24,6 +27,12 @@ def _apply_runtime_overrides(
         effective_cfg.setdefault("model", {})["message_recovery_mode"] = str(recovery_mode)
     if eval_episodes is not None:
         effective_cfg.setdefault("train", {})["eval_episodes"] = int(eval_episodes)
+    if updates is not None:
+        effective_cfg.setdefault("train", {})["updates"] = int(updates)
+    if disable_online_attribution:
+        effective_cfg.setdefault("model", {})["enable_online_spatiotemporal_attribution"] = False
+    if freeze_message_representation:
+        effective_cfg.setdefault("model", {})["freeze_message_representation"] = True
     if eval_only:
         if not model_dir:
             raise ValueError("--model-dir is required with --eval-only")
@@ -46,6 +55,17 @@ def main() -> None:
     parser.add_argument("--eval-only", action="store_true", help="Load a checkpoint and evaluate once.")
     parser.add_argument("--model-dir", type=str, default=None, help="Directory containing actor.pt and critic.pt.")
     parser.add_argument("--eval-episodes", type=int, default=None, help="Override evaluation episode count.")
+    parser.add_argument("--updates", type=int, default=None, help="Override PPO update count.")
+    parser.add_argument(
+        "--disable-online-attribution",
+        action="store_true",
+        help="Disable online spatiotemporal routing for a paired control run.",
+    )
+    parser.add_argument(
+        "--freeze-message-representation",
+        action="store_true",
+        help="Freeze actor/communication encoders for a fair warm-start control.",
+    )
     parser.add_argument(
         "--recovery-mode",
         choices=[
@@ -65,6 +85,9 @@ def main() -> None:
         model_dir=args.model_dir,
         eval_episodes=args.eval_episodes,
         recovery_mode=args.recovery_mode,
+        updates=args.updates,
+        disable_online_attribution=args.disable_online_attribution,
+        freeze_message_representation=args.freeze_message_representation,
     )
     seed = int(cfg.get("seed", 42))
     set_seed(seed)

@@ -29,6 +29,16 @@ from .clean_message_predictor import (
     CleanMessagePredictorConfig,
     masked_clean_prediction_loss,
 )
+from .distributed_sender_summary import (
+    DistributedSenderSummaryConfig,
+    aggregate_distributed_sender_summary,
+    dequantize_summary_score,
+    quantize_summary_score,
+)
+from .online_spatiotemporal_attribution import (
+    OnlineSpatiotemporalAttribution,
+    OnlineSpatiotemporalAttributionConfig,
+)
 from .stochastic_message_value import (
     StochasticMessageValueConfig,
     StochasticMessageValueHead,
@@ -61,6 +71,12 @@ __all__ = [
     "CleanMessagePredictor",
     "CleanMessagePredictorConfig",
     "masked_clean_prediction_loss",
+    "DistributedSenderSummaryConfig",
+    "aggregate_distributed_sender_summary",
+    "dequantize_summary_score",
+    "quantize_summary_score",
+    "OnlineSpatiotemporalAttribution",
+    "OnlineSpatiotemporalAttributionConfig",
     "StochasticMessageValueConfig",
     "StochasticMessageValueHead",
     "masked_message_value_loss",

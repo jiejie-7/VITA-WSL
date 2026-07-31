@@ -293,14 +293,21 @@ class SharedMessageAttackProtocolTest(unittest.TestCase):
             dtype=np.float32,
         )
         buffer.neighbor_node_attack_direction[:] = direction
+        buffer.online_context[:] = 0.25
         advantages = np.zeros_like(buffer.rewards)
         sample = next(
             buffer.recurrent_generator(advantages, num_mini_batch=1, data_chunk_length=1)
         )
-        self.assertEqual(len(sample), 20)
+        self.assertEqual(len(sample), 21)
         direction_batch = sample[7]
         self.assertEqual(direction_batch.shape[-1], 8)
         np.testing.assert_allclose(direction_batch, 1.0)
+        online_context_batch = sample[10]
+        self.assertEqual(
+            online_context_batch.shape[-1],
+            buffer.online_context_dim,
+        )
+        np.testing.assert_allclose(online_context_batch, 0.25)
 
     def test_new_config_maps_protocol_and_constructs_policy(self) -> None:
         config_dir = Path("configs/smac/MMM2/joint_node_link")

@@ -128,6 +128,7 @@ class R_VITA:
             neighbor_node_attack_direction_batch,
             neighbor_channel_noise_batch,
             neighbor_malicious_batch,
+            online_context_batch,
             rnn_states_batch,
             rnn_states_critic_batch,
             actions_batch,
@@ -168,6 +169,7 @@ class R_VITA:
             neighbor_node_attack_direction_batch,
             neighbor_channel_noise_batch,
             neighbor_malicious_batch,
+            online_context_batch,
             actions_batch,
             masks_batch,
             available_actions_batch,
@@ -294,6 +296,14 @@ class R_VITA:
             "malicious_keep_ratio": 0.0,
             "clean_keep_ratio": 0.0,
             "clean_message_keep_ratio": 0.0,
+            "online_availability_mean": 0.0,
+            "online_clean_message_availability": 0.0,
+            "online_attacked_node_availability": 0.0,
+            "online_recoverable_link_availability": 0.0,
+            "online_recoverable_link_recovery_weight": 0.0,
+            "online_edge_posterior_attacked_mean": 0.0,
+            "online_edge_posterior_clean_mean": 0.0,
+            "online_edge_posterior_gap": 0.0,
             "attacked_node_message_leakage_ratio": 0.0,
             "recoverable_link_keep_ratio": 0.0,
             "good_recovery_keep_ratio": 0.0,
@@ -421,6 +431,14 @@ class R_VITA:
                 train_info["malicious_keep_ratio"] += float(debug.get("malicious_keep_ratio", 0.0))
                 train_info["clean_keep_ratio"] += float(debug.get("clean_keep_ratio", 0.0))
                 train_info["clean_message_keep_ratio"] += float(debug.get("clean_message_keep_ratio", 0.0))
+                train_info["online_availability_mean"] += float(debug.get("online_availability_mean", 0.0))
+                train_info["online_clean_message_availability"] += float(debug.get("online_clean_message_availability", 0.0))
+                train_info["online_attacked_node_availability"] += float(debug.get("online_attacked_node_availability", 0.0))
+                train_info["online_recoverable_link_availability"] += float(debug.get("online_recoverable_link_availability", 0.0))
+                train_info["online_recoverable_link_recovery_weight"] += float(debug.get("online_recoverable_link_recovery_weight", 0.0))
+                train_info["online_edge_posterior_attacked_mean"] += float(debug.get("online_edge_posterior_attacked_mean", 0.0))
+                train_info["online_edge_posterior_clean_mean"] += float(debug.get("online_edge_posterior_clean_mean", 0.0))
+                train_info["online_edge_posterior_gap"] += float(debug.get("online_edge_posterior_gap", 0.0))
                 train_info["attacked_node_message_leakage_ratio"] += float(debug.get("attacked_node_message_leakage_ratio", 0.0))
                 train_info["recoverable_link_keep_ratio"] += float(debug.get("recoverable_link_keep_ratio", 0.0))
                 train_info["good_recovery_keep_ratio"] += float(debug.get("good_recovery_keep_ratio", 0.0))

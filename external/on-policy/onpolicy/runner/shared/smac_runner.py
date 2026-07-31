@@ -9,6 +9,10 @@ try:
     import wandb  # type: ignore
 except ImportError:  # pragma: no cover
     wandb = None
+from src.vita.components.distributed_sender_summary import (
+    DistributedSenderSummaryConfig,
+    aggregate_distributed_sender_summary,
+)
 from src.vita.components.shared_message_attack import (
     SHARED_ATTACK_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V2,
@@ -92,6 +96,22 @@ class SMACRunner(Runner):
         self._vita_reputation_attack_onset = 0.005
         self._vita_train_sender_reputation = None
         self._vita_eval_sender_reputation = None
+        self._vita_online_attribution_enable = False
+        self._vita_online_summary_confidence_reports = 3
+        self._vita_train_online_predictor_hidden = None
+        self._vita_train_online_predictor_last = None
+        self._vita_train_online_predictor_available = None
+        self._vita_train_online_report_score = None
+        self._vita_train_online_report_available = None
+        self._vita_train_online_summary_bytes = 0.0
+        self._vita_train_online_summary_steps = 0
+        self._vita_eval_online_predictor_hidden = None
+        self._vita_eval_online_predictor_last = None
+        self._vita_eval_online_predictor_available = None
+        self._vita_eval_online_report_score = None
+        self._vita_eval_online_report_available = None
+        self._vita_eval_online_summary_bytes = 0.0
+        self._vita_eval_online_summary_steps = 0
 
         if self._uses_neighbor_comm():
             seed = int(getattr(self.all_args, "seed", 0))
@@ -168,6 +188,26 @@ class SMACRunner(Runner):
             self._vita_reputation_attack_onset = float(
                 np.clip(getattr(self.all_args, "vita_reputation_attack_onset_prob", 0.005), 0.0, 1.0)
             )
+            self._vita_online_attribution_enable = bool(
+                self.algorithm_name == "rvita"
+                and getattr(
+                    self.all_args,
+                    "vita_enable_online_spatiotemporal_attribution",
+                    False,
+                )
+            )
+            self._vita_online_summary_confidence_reports = max(
+                1,
+                int(
+                    getattr(
+                        self.all_args,
+                        "vita_online_summary_confidence_reports",
+                        3,
+                    )
+                ),
+            )
+            if self._vita_online_attribution_enable and self._vita_joint_attack_protocol != SHARED_ATTACK_PROTOCOL_V2:
+                raise ValueError("Online summary routing requires shared_operator_v2.")
             if self._vita_node_attack_enable and self._vita_edge_attack_stale_budget > 0.0:
                 raise NotImplementedError(
                     "The joint node-link protocol currently supports node corruption plus independent edge drop/content "
@@ -758,6 +798,312 @@ class SMACRunner(Runner):
         if rows.any():
             table[rows] = self._vita_reputation_initial
 
+    def _vita_init_online_state(
+        self,
+        n_envs: int,
+        *,
+        eval_mode: bool,
+    ) -> None:
+        if not self._vita_online_attribution_enable:
+            return
+        predictor = self.trainer.policy.agent.clean_message_predictor
+        if predictor is None:
+            raise RuntimeError("Online attribution is enabled without a clean predictor")
+        hidden_dim = int(predictor.cfg.hidden_dim)
+        message_dim = int(predictor.cfg.message_dim)
+        pair_shape = (int(n_envs), self.num_agents, self.num_agents)
+        predictor_hidden = np.zeros(
+            (*pair_shape, hidden_dim), dtype=np.float32
+        )
+        predictor_last = np.zeros(
+            (*pair_shape, message_dim), dtype=np.float32
+        )
+        predictor_available = np.zeros(
+            (*pair_shape, 1), dtype=np.float32
+        )
+        report_score = np.zeros(pair_shape, dtype=np.float32)
+        report_available = np.zeros(pair_shape, dtype=bool)
+        if eval_mode:
+            self._vita_eval_online_predictor_hidden = predictor_hidden
+            self._vita_eval_online_predictor_last = predictor_last
+            self._vita_eval_online_predictor_available = predictor_available
+            self._vita_eval_online_report_score = report_score
+            self._vita_eval_online_report_available = report_available
+            self._vita_eval_online_summary_bytes = 0.0
+            self._vita_eval_online_summary_steps = 0
+        else:
+            self._vita_train_online_predictor_hidden = predictor_hidden
+            self._vita_train_online_predictor_last = predictor_last
+            self._vita_train_online_predictor_available = predictor_available
+            self._vita_train_online_report_score = report_score
+            self._vita_train_online_report_available = report_available
+            self._vita_train_online_summary_bytes = 0.0
+            self._vita_train_online_summary_steps = 0
+
+    def _vita_prepare_online_context(
+        self,
+        neighbor_idx,
+        neighbor_masks,
+        neighbor_channel_masks,
+        node_attack_senders,
+        neighbor_node_attack_direction,
+        joint_perturb,
+        joint_noise,
+        *,
+        eval_mode: bool,
+    ):
+        if not self._vita_online_attribution_enable:
+            return {}
+        predictor_hidden = (
+            self._vita_eval_online_predictor_hidden
+            if eval_mode
+            else self._vita_train_online_predictor_hidden
+        )
+        if predictor_hidden is None:
+            self._vita_init_online_state(
+                np.asarray(neighbor_idx).shape[0],
+                eval_mode=eval_mode,
+            )
+        predictor_hidden = (
+            self._vita_eval_online_predictor_hidden
+            if eval_mode
+            else self._vita_train_online_predictor_hidden
+        )
+        predictor_last = (
+            self._vita_eval_online_predictor_last
+            if eval_mode
+            else self._vita_train_online_predictor_last
+        )
+        predictor_available = (
+            self._vita_eval_online_predictor_available
+            if eval_mode
+            else self._vita_train_online_predictor_available
+        )
+        report_score = (
+            self._vita_eval_online_report_score
+            if eval_mode
+            else self._vita_train_online_report_score
+        )
+        report_available = (
+            self._vita_eval_online_report_available
+            if eval_mode
+            else self._vita_train_online_report_available
+        )
+        summary = aggregate_distributed_sender_summary(
+            report_score,
+            report_available,
+            neighbor_idx,
+            neighbor_masks,
+            neighbor_channel_masks,
+            node_attack_mask=node_attack_senders,
+            node_attack_direction=neighbor_node_attack_direction,
+            link_perturb_mask=joint_perturb,
+            link_attack_direction=joint_noise,
+            config=DistributedSenderSummaryConfig(
+                confidence_reports=self._vita_online_summary_confidence_reports,
+                attack_epsilon=self._vita_shared_attack_epsilon,
+            ),
+        )
+        indices = np.asarray(neighbor_idx, dtype=np.int64)
+        env_ids = np.arange(indices.shape[0])[:, None, None]
+        receiver_ids = np.arange(indices.shape[1])[None, :, None]
+        summary_score = summary["summary_score"][
+            env_ids, receiver_ids, indices
+        ][..., None].astype(np.float32)
+        summary_confidence = summary["summary_confidence"][
+            env_ids, receiver_ids, indices
+        ][..., None].astype(np.float32)
+        hidden = predictor_hidden[
+            env_ids, receiver_ids, indices
+        ]
+        last = predictor_last[
+            env_ids, receiver_ids, indices
+        ]
+        available = predictor_available[
+            env_ids, receiver_ids, indices
+        ]
+        if eval_mode:
+            self._vita_eval_online_summary_bytes += float(
+                summary["bytes_per_agent_step"]
+            )
+            self._vita_eval_online_summary_steps += 1
+        else:
+            self._vita_train_online_summary_bytes += float(
+                summary["bytes_per_agent_step"]
+            )
+            self._vita_train_online_summary_steps += 1
+        return {
+            "online_summary_evidence": summary_score,
+            "online_summary_confidence": summary_confidence,
+            "online_predictor_hidden_state": hidden.astype(np.float32),
+            "online_predictor_last_message": last.astype(np.float32),
+            "online_predictor_history_available": available.astype(np.float32),
+        }
+
+    def _vita_update_online_state(
+        self,
+        neighbor_idx,
+        neighbor_masks,
+        *,
+        eval_mode: bool,
+    ) -> None:
+        if not self._vita_online_attribution_enable:
+            return
+        policy = self.trainer.policy
+        required = (
+            policy.last_online_predictor_hidden_state,
+            policy.last_online_predictor_last_message,
+            policy.last_online_predictor_history_available,
+            policy.last_online_local_evidence,
+            policy.last_online_local_evidence_available,
+            policy.last_node_attack_posterior,
+        )
+        if any(value is None for value in required):
+            raise RuntimeError("Online policy outputs are incomplete")
+        indices = np.asarray(neighbor_idx, dtype=np.int64)
+        valid = np.asarray(neighbor_masks, dtype=np.float32)[..., 0] > 0.5
+        envs, receivers, slots = indices.shape
+        predictor_hidden = (
+            self._vita_eval_online_predictor_hidden
+            if eval_mode
+            else self._vita_train_online_predictor_hidden
+        )
+        predictor_last = (
+            self._vita_eval_online_predictor_last
+            if eval_mode
+            else self._vita_train_online_predictor_last
+        )
+        predictor_available = (
+            self._vita_eval_online_predictor_available
+            if eval_mode
+            else self._vita_train_online_predictor_available
+        )
+        report_score = (
+            self._vita_eval_online_report_score
+            if eval_mode
+            else self._vita_train_online_report_score
+        )
+        report_available = (
+            self._vita_eval_online_report_available
+            if eval_mode
+            else self._vita_train_online_report_available
+        )
+        sender_reputation = (
+            self._vita_eval_sender_reputation
+            if eval_mode
+            else self._vita_train_sender_reputation
+        )
+
+        hidden = np.asarray(required[0], dtype=np.float32).reshape(
+            envs, receivers, slots, -1
+        )
+        last = np.asarray(required[1], dtype=np.float32).reshape(
+            envs, receivers, slots, -1
+        )
+        history = np.asarray(required[2], dtype=np.float32).reshape(
+            envs, receivers, slots, 1
+        )
+        evidence = np.asarray(required[3], dtype=np.float32).reshape(
+            envs, receivers, slots, 1
+        )
+        evidence_available = np.asarray(required[4], dtype=np.float32).reshape(
+            envs, receivers, slots, 1
+        )
+        posterior = np.asarray(required[5], dtype=np.float32).reshape(
+            envs, receivers, slots, 1
+        )
+        report_score.fill(0.0)
+        report_available.fill(False)
+        env_id, receiver_id, slot_id = np.nonzero(valid)
+        sender_id = indices[env_id, receiver_id, slot_id]
+        predictor_hidden[
+            env_id, receiver_id, sender_id
+        ] = hidden[env_id, receiver_id, slot_id]
+        predictor_last[
+            env_id, receiver_id, sender_id
+        ] = last[env_id, receiver_id, slot_id]
+        predictor_available[
+            env_id, receiver_id, sender_id
+        ] = history[env_id, receiver_id, slot_id]
+        local_available = (
+            evidence_available[env_id, receiver_id, slot_id, 0] > 0.5
+        )
+        report_score[
+            env_id, receiver_id, sender_id
+        ] = evidence[env_id, receiver_id, slot_id, 0]
+        report_available[
+            env_id, receiver_id, sender_id
+        ] = local_available
+        sender_reputation[
+            env_id, receiver_id, sender_id
+        ] = np.clip(
+            posterior[env_id, receiver_id, slot_id, 0],
+            1e-5,
+            1.0 - 1e-5,
+        )
+
+    def _vita_reset_online_state(
+        self,
+        dones_env,
+        *,
+        eval_mode: bool,
+    ) -> None:
+        if not self._vita_online_attribution_enable:
+            return
+        rows = np.asarray(dones_env, dtype=bool)
+        if not rows.any():
+            return
+        predictor_hidden = (
+            self._vita_eval_online_predictor_hidden
+            if eval_mode
+            else self._vita_train_online_predictor_hidden
+        )
+        predictor_last = (
+            self._vita_eval_online_predictor_last
+            if eval_mode
+            else self._vita_train_online_predictor_last
+        )
+        predictor_available = (
+            self._vita_eval_online_predictor_available
+            if eval_mode
+            else self._vita_train_online_predictor_available
+        )
+        report_score = (
+            self._vita_eval_online_report_score
+            if eval_mode
+            else self._vita_train_online_report_score
+        )
+        report_available = (
+            self._vita_eval_online_report_available
+            if eval_mode
+            else self._vita_train_online_report_available
+        )
+        predictor_hidden[rows] = 0.0
+        predictor_last[rows] = 0.0
+        predictor_available[rows] = 0.0
+        report_score[rows] = 0.0
+        report_available[rows] = False
+
+    def _vita_init_online_eval_state(self, n_envs: int) -> None:
+        self._vita_init_online_state(n_envs, eval_mode=True)
+
+    def _vita_prepare_online_eval_context(self, *args, **kwargs):
+        return self._vita_prepare_online_context(
+            *args,
+            eval_mode=True,
+            **kwargs,
+        )
+
+    def _vita_update_online_eval_state(self, *args, **kwargs) -> None:
+        self._vita_update_online_state(
+            *args,
+            eval_mode=True,
+            **kwargs,
+        )
+
+    def _vita_reset_online_eval_state(self, dones_env) -> None:
+        self._vita_reset_online_state(dones_env, eval_mode=True)
+
     def _sanitize_actions(self, actions, available_actions):
         if actions is None or available_actions is None:
             return actions
@@ -906,6 +1252,7 @@ class SMACRunner(Runner):
                         neighbor_channel_masks,
                         neighbor_node_attack_direction,
                         neighbor_channel_noise,
+                        online_context,
                         comm_drop_ratio,
                         comm_stale_ratio,
                     ) = self.collect(step)
@@ -935,7 +1282,7 @@ class SMACRunner(Runner):
                 if self._uses_neighbor_comm():
                     data = obs, share_obs, rewards, dones, infos, available_actions, \
                         values, actions, action_log_probs, \
-                        rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_node_attack_direction, neighbor_channel_noise
+                        rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_node_attack_direction, neighbor_channel_noise, online_context
                 else:
                     data = obs, share_obs, rewards, dones, infos, available_actions, \
                            values, actions, action_log_probs, \
@@ -1032,6 +1379,14 @@ class SMACRunner(Runner):
                         "attacked_edge_keep_ratio",
                         "clean_message_keep_ratio",
                         "attacked_node_message_leakage_ratio",
+                        "online_availability_mean",
+                        "online_clean_message_availability",
+                        "online_attacked_node_availability",
+                        "online_recoverable_link_availability",
+                        "online_recoverable_link_recovery_weight",
+                        "online_edge_posterior_attacked_mean",
+                        "online_edge_posterior_clean_mean",
+                        "online_edge_posterior_gap",
                         "recoverable_link_keep_ratio",
                         "good_recovery_keep_ratio",
                         "bad_recovery_keep_ratio",
@@ -1166,6 +1521,10 @@ class SMACRunner(Runner):
             self._vita_train_sender_reputation = self._vita_new_sender_reputation(
                 self.n_rollout_threads
             )
+            self._vita_init_online_state(
+                self.n_rollout_threads,
+                eval_mode=False,
+            )
             self._vita_reset_context_history(
                 obs,
                 self.buffer.rnn_states[0],
@@ -1206,7 +1565,7 @@ class SMACRunner(Runner):
                 self._vita_node_attack_senders,
                 eval_mode=False,
             )
-            joint_drop, joint_stale, _joint_perturb, joint_noise = self._vita_sample_joint_link_effects(
+            joint_drop, joint_stale, joint_perturb, joint_noise = self._vita_sample_joint_link_effects(
                 neighbor_masks,
                 eval_mode=False,
             )
@@ -1236,6 +1595,32 @@ class SMACRunner(Runner):
                     -1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]
                 ),
             }
+            online_context = None
+            if self._vita_online_attribution_enable:
+                online_values = self._vita_prepare_online_context(
+                    neighbor_idx,
+                    neighbor_masks,
+                    neighbor_channel_masks,
+                    self._vita_node_attack_senders,
+                    neighbor_node_attack_direction,
+                    joint_perturb,
+                    joint_noise,
+                    eval_mode=False,
+                )
+                for key, value in online_values.items():
+                    step_context_kwargs[key] = value.reshape(
+                        -1, value.shape[2], value.shape[3]
+                    )
+                online_context = np.concatenate(
+                    (
+                        online_values["online_summary_evidence"],
+                        online_values["online_summary_confidence"],
+                        online_values["online_predictor_history_available"],
+                        online_values["online_predictor_hidden_state"],
+                        online_values["online_predictor_last_message"],
+                    ),
+                    axis=-1,
+                ).astype(np.float32)
             if self.algorithm_name == "rtarmac":
                 step_context_kwargs["neighbor_rnn_states"] = neighbor_rnn_states.reshape(
                     -1,
@@ -1283,6 +1668,12 @@ class SMACRunner(Runner):
                     posterior,
                     eval_mode=False,
                 )
+            if self._vita_online_attribution_enable:
+                self._vita_update_online_state(
+                    neighbor_idx,
+                    neighbor_masks,
+                    eval_mode=False,
+                )
             current_neighbor_actions = self._vita_gather_neighbor_actions(actions, neighbor_idx)
             _, _, current_neighbor_actions = self._vita_apply_stale_context(
                 raw_neighbor_obs,
@@ -1310,6 +1701,7 @@ class SMACRunner(Runner):
                 neighbor_channel_masks,
                 neighbor_node_attack_direction,
                 neighbor_channel_noise,
+                online_context,
                 comm_drop_ratio,
                 comm_stale_ratio,
             )
@@ -1319,7 +1711,7 @@ class SMACRunner(Runner):
     def insert(self, data):
         if self._uses_neighbor_comm():
             obs, share_obs, rewards, dones, infos, available_actions, \
-                values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_node_attack_direction, neighbor_channel_noise = data
+                values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_node_attack_direction, neighbor_channel_noise, online_context = data
         else:
             obs, share_obs, rewards, dones, infos, available_actions, \
                 values, actions, action_log_probs, rnn_states, rnn_states_critic = data
@@ -1364,6 +1756,7 @@ class SMACRunner(Runner):
                 neighbor_channel_masks=neighbor_channel_masks,
                 neighbor_node_attack_direction=neighbor_node_attack_direction,
                 neighbor_channel_noise=neighbor_channel_noise,
+                online_context=online_context,
             )
             self._vita_patch_context_history_for_resets(
                 dones_env,
@@ -1373,6 +1766,7 @@ class SMACRunner(Runner):
             )
             self._vita_update_meta(infos, dones_env=dones_env)
             self._vita_reset_sender_reputation_rows(dones_env, eval_mode=False)
+            self._vita_reset_online_state(dones_env, eval_mode=False)
         else:
             self.buffer.insert(share_obs, obs, rnn_states, rnn_states_critic,
                                actions, action_log_probs, values, rewards, masks, bad_masks, active_masks, available_actions)
@@ -1670,6 +2064,10 @@ class SMACRunner(Runner):
             self._vita_eval_sender_reputation = self._vita_new_sender_reputation(
                 self.n_eval_rollout_threads
             )
+            self._vita_init_online_state(
+                self.n_eval_rollout_threads,
+                eval_mode=True,
+            )
             self._vita_reset_context_history(eval_obs, eval_rnn_states, eval_mode=True)
         eval_debug_histories = None
         if self._uses_vita_eval_debug():
@@ -1717,7 +2115,7 @@ class SMACRunner(Runner):
                             eval_node_attack_senders,
                             eval_mode=True,
                         )
-                        joint_drop, joint_stale, _joint_perturb, joint_noise = self._vita_sample_joint_link_effects(
+                        joint_drop, joint_stale, joint_perturb, joint_noise = self._vita_sample_joint_link_effects(
                             neighbor_masks,
                             eval_mode=True,
                         )
@@ -1756,6 +2154,18 @@ class SMACRunner(Runner):
                                 -1, neighbor_channel_noise.shape[2], neighbor_channel_noise.shape[3]
                             ),
                         }
+                        online_context = self._vita_prepare_online_context(
+                            neighbor_idx,
+                            neighbor_masks,
+                            neighbor_channel_masks,
+                            eval_node_attack_senders,
+                            neighbor_node_attack_direction,
+                            joint_perturb,
+                            joint_noise,
+                            eval_mode=True,
+                        )
+                        for key, value in online_context.items():
+                            step_context_kwargs[key] = value.reshape(-1, value.shape[2], value.shape[3])
                         if self.algorithm_name == "rtarmac":
                             step_context_kwargs["neighbor_rnn_states"] = neighbor_rnn_states.reshape(
                                 -1,
@@ -1807,6 +2217,12 @@ class SMACRunner(Runner):
                             posterior,
                             eval_mode=True,
                         )
+                    if self._vita_online_attribution_enable:
+                        self._vita_update_online_state(
+                            neighbor_idx,
+                            neighbor_masks,
+                            eval_mode=True,
+                        )
 
                 if eval_debug_histories is not None:
                     raw_step_debug = getattr(self.trainer.policy, "last_act_debug", {})
@@ -1845,6 +2261,10 @@ class SMACRunner(Runner):
                     )
                     self._vita_update_meta(eval_infos, dones_env=eval_dones_env, positions=eval_positions, alive=eval_alive)
                     self._vita_reset_sender_reputation_rows(eval_dones_env, eval_mode=True)
+                    self._vita_reset_online_state(
+                        eval_dones_env,
+                        eval_mode=True,
+                    )
                     idx = np.asarray(eval_dones_env, dtype=bool)
                     if idx.any():
                         sampled = self._vita_sample_comm_malicious_senders(int(idx.sum()), self.num_agents)
@@ -1935,6 +2355,18 @@ class SMACRunner(Runner):
                         "eval_win_rate": float(eval_win_rate),
                         "eval_episode_reward": float(eval_episode_rewards.mean()) if eval_episode_rewards.size else 0.0,
                     }
+                    if self._vita_online_attribution_enable:
+                        summary_bytes = (
+                            self._vita_eval_online_summary_bytes
+                            / max(self._vita_eval_online_summary_steps, 1)
+                        )
+                        payload["online_summary_bytes_per_agent_step"] = float(
+                            summary_bytes
+                        )
+                        payload["online_summary_message_byte_ratio"] = float(
+                            summary_bytes
+                            / max(4 * int(self._vita_latent_dim), 1)
+                        )
                     payload.update(
                         self._vita_recovery_eval_summary(eval_recovery_totals)
                     )

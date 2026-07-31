@@ -87,6 +87,57 @@ class SeedOverrideTest(unittest.TestCase):
 
         self.assertEqual(effective["seed"], 2)
 
+    def test_training_warm_start_passes_model_dir_without_eval_only(self) -> None:
+        config_path = Path(
+            "configs/smac/MMM2/joint_node_link/"
+            "vita_mmm2_joint_node_link_recovery_v3_comm9_n5.yaml"
+        )
+        cfg = load_config(config_path)
+        cfg.setdefault("onpolicy", {})["warm_start_model_dir"] = (
+            "/tmp/vita-warm-start"
+        )
+
+        args = build_onpolicy_smac_args(cfg, config_path=config_path)
+
+        self.assertNotIn("--eval_only", args)
+        self.assertEqual(
+            args[args.index("--model_dir") + 1],
+            "/tmp/vita-warm-start",
+        )
+
+    def test_paired_pilot_overrides_share_budget_and_freeze(self) -> None:
+        config_path = Path(
+            "configs/smac/MMM2/joint_node_link/"
+            "vita_mmm2_spatiotemporal_value_routing_warmstart_smoke100k_comm9_n5.yaml"
+        )
+        source = load_config(config_path)
+
+        online = _apply_runtime_overrides(
+            source,
+            seed=1,
+            updates=313,
+            freeze_message_representation=True,
+        )
+        control = _apply_runtime_overrides(
+            source,
+            seed=1,
+            updates=313,
+            disable_online_attribution=True,
+            freeze_message_representation=True,
+        )
+
+        self.assertEqual(online["train"]["updates"], 313)
+        self.assertEqual(control["train"]["updates"], 313)
+        self.assertTrue(
+            online["model"]["enable_online_spatiotemporal_attribution"]
+        )
+        self.assertFalse(
+            control["model"]["enable_online_spatiotemporal_attribution"]
+        )
+        control_args = build_onpolicy_smac_args(control, config_path=config_path)
+        self.assertIn("--vita_freeze_message_representation", control_args)
+        self.assertNotIn("--vita_enable_online_spatiotemporal_attribution", control_args)
+
 
 if __name__ == "__main__":
     unittest.main()

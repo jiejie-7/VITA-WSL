@@ -237,9 +237,52 @@ class R_VITAPolicy:
             enable_sampled_message_value_debug=bool(
                 getattr(args, "vita_enable_sampled_message_value_debug", False)
             ),
+            enable_online_spatiotemporal_attribution=bool(
+                getattr(
+                    args,
+                    "vita_enable_online_spatiotemporal_attribution",
+                    False,
+                )
+            ),
+            online_residual_threshold=float(
+                getattr(args, "vita_online_residual_threshold", 0.08221648901700976)
+            ),
+            online_link_attack_prob=float(
+                getattr(args, "vita_online_link_attack_prob", 0.1)
+            ),
+            online_false_positive_rate=float(
+                getattr(args, "vita_online_false_positive_rate", 0.01)
+            ),
+            online_min_total_availability=float(
+                getattr(args, "vita_online_min_total_availability", 1e-4)
+            ),
         )
 
         self.agent = VITAAgent(agent_cfg).to(device)
+        freeze_message_representation = bool(
+            getattr(args, "vita_freeze_message_representation", False)
+        ) or agent_cfg.enable_online_spatiotemporal_attribution
+        if agent_cfg.enable_online_spatiotemporal_attribution:
+            checkpoint_path = str(
+                getattr(args, "vita_clean_predictor_checkpoint", "")
+            ).strip()
+            if not checkpoint_path:
+                raise ValueError(
+                    "vita_clean_predictor_checkpoint is required when online "
+                    "spatiotemporal attribution is enabled"
+                )
+            payload = torch.load(checkpoint_path, map_location=device)
+            state_dict = payload.get("state_dict") if isinstance(payload, dict) else None
+            if not isinstance(state_dict, dict):
+                raise ValueError("Clean predictor checkpoint has no state_dict")
+            self.agent.clean_message_predictor.load_state_dict(state_dict, strict=True)
+            self.agent.clean_message_predictor.requires_grad_(False)
+            self.agent.clean_message_predictor.eval()
+        if freeze_message_representation:
+            # Online predictor calibration is tied to the Full-VITA feature
+            # space. The paired control uses the same freeze for fairness.
+            self.agent.actor_encoder.requires_grad_(False)
+            self.agent.comm_encoder.requires_grad_(False)
         # Expose actor/critic attributes for compatibility with on-policy runners (save/restore, mode switches).
         # VITA uses a single module with disjoint actor/critic parameter subsets.
         self.actor = self.agent
@@ -251,8 +294,9 @@ class R_VITAPolicy:
 
         trust_params = list(self.agent.trust_predictor.parameters()) if self.agent.cfg.enable_trust else []
 
-        actor_params = list(
-            chain(
+        actor_params = [
+            parameter
+            for parameter in chain(
                 self.agent.actor_encoder.parameters(),
                 self.agent.comm_encoder.parameters(),
                 trust_params,
@@ -266,7 +310,8 @@ class R_VITAPolicy:
                 self.agent.neighbor_norm.parameters(),
                 self.agent.policy_head.parameters(),
             )
-        )
+            if parameter.requires_grad
+        ]
         critic_params = list(
             chain(
                 self.agent.critic_encoder.parameters(),
@@ -293,7 +338,18 @@ class R_VITAPolicy:
         self._neighbor_channel_masks: Optional[np.ndarray] = None
         self._neighbor_channel_noise: Optional[np.ndarray] = None
         self._neighbor_node_attack_direction: Optional[np.ndarray] = None
+        self._online_summary_evidence: Optional[np.ndarray] = None
+        self._online_summary_confidence: Optional[np.ndarray] = None
+        self._online_predictor_hidden_state: Optional[np.ndarray] = None
+        self._online_predictor_last_message: Optional[np.ndarray] = None
+        self._online_predictor_history_available: Optional[np.ndarray] = None
         self.last_node_attack_posterior: Optional[np.ndarray] = None
+        self.last_online_edge_attack_posterior: Optional[np.ndarray] = None
+        self.last_online_local_evidence: Optional[np.ndarray] = None
+        self.last_online_local_evidence_available: Optional[np.ndarray] = None
+        self.last_online_predictor_hidden_state: Optional[np.ndarray] = None
+        self.last_online_predictor_last_message: Optional[np.ndarray] = None
+        self.last_online_predictor_history_available: Optional[np.ndarray] = None
         self.enable_act_debug = False
         self.last_act_debug: dict[str, np.ndarray] = {}
         self.last_eval_critic_value: np.ndarray | None = None
@@ -346,6 +402,11 @@ class R_VITAPolicy:
         neighbor_channel_masks: Optional[np.ndarray] = None,
         neighbor_channel_noise: Optional[np.ndarray] = None,
         neighbor_node_attack_direction: Optional[np.ndarray] = None,
+        online_summary_evidence: Optional[np.ndarray] = None,
+        online_summary_confidence: Optional[np.ndarray] = None,
+        online_predictor_hidden_state: Optional[np.ndarray] = None,
+        online_predictor_last_message: Optional[np.ndarray] = None,
+        online_predictor_history_available: Optional[np.ndarray] = None,
     ) -> None:
         self._neighbor_obs = neighbor_obs
         self._neighbor_masks = neighbor_masks
@@ -355,6 +416,93 @@ class R_VITAPolicy:
         self._neighbor_channel_masks = neighbor_channel_masks
         self._neighbor_channel_noise = neighbor_channel_noise
         self._neighbor_node_attack_direction = neighbor_node_attack_direction
+        self._online_summary_evidence = online_summary_evidence
+        self._online_summary_confidence = online_summary_confidence
+        self._online_predictor_hidden_state = online_predictor_hidden_state
+        self._online_predictor_last_message = online_predictor_last_message
+        self._online_predictor_history_available = (
+            online_predictor_history_available
+        )
+
+    def _online_step_kwargs(self) -> Dict[str, torch.Tensor]:
+        if not self.agent.cfg.enable_online_spatiotemporal_attribution:
+            return {}
+        values = {
+            "online_summary_evidence": self._online_summary_evidence,
+            "online_summary_confidence": self._online_summary_confidence,
+            "online_predictor_hidden_state": self._online_predictor_hidden_state,
+            "online_predictor_last_message": self._online_predictor_last_message,
+            "online_predictor_history_available": (
+                self._online_predictor_history_available
+            ),
+        }
+        missing = [name for name, value in values.items() if value is None]
+        if missing:
+            raise RuntimeError(
+                "Online VITA step context is incomplete: " + ", ".join(missing)
+            )
+        return {
+            name: check(value).to(device=self.device, dtype=torch.float32)
+            for name, value in values.items()
+        }
+
+    def _capture_online_output(self, out: Dict[str, torch.Tensor]) -> None:
+        if not self.agent.cfg.enable_online_spatiotemporal_attribution:
+            return
+        mapping = {
+            "last_online_edge_attack_posterior": "online_edge_attack_posterior",
+            "last_online_local_evidence": "online_local_evidence",
+            "last_online_local_evidence_available": (
+                "online_local_evidence_available"
+            ),
+            "last_online_predictor_hidden_state": (
+                "online_predictor_hidden_state"
+            ),
+            "last_online_predictor_last_message": (
+                "online_predictor_last_message"
+            ),
+            "last_online_predictor_history_available": (
+                "online_predictor_history_available"
+            ),
+        }
+        for attribute, key in mapping.items():
+            value = out.get(key)
+            setattr(
+                self,
+                attribute,
+                None if value is None else value.detach().cpu().numpy(),
+            )
+
+    def _unpack_online_context(
+        self,
+        online_context: Optional[torch.Tensor],
+    ) -> Dict[str, torch.Tensor]:
+        if not self.agent.cfg.enable_online_spatiotemporal_attribution:
+            return {}
+        if online_context is None:
+            raise RuntimeError("Online VITA PPO context is missing")
+        predictor = self.agent.clean_message_predictor
+        if predictor is None:
+            raise RuntimeError("Online VITA predictor is missing")
+        hidden_dim = int(predictor.cfg.hidden_dim)
+        message_dim = int(predictor.cfg.message_dim)
+        expected = hidden_dim + message_dim + 3
+        if online_context.size(-1) != expected:
+            raise ValueError(
+                f"Online VITA context dim {online_context.size(-1)} != {expected}"
+            )
+        summary_evidence, summary_confidence, history = torch.split(
+            online_context[..., :3], 1, dim=-1
+        )
+        hidden = online_context[..., 3 : 3 + hidden_dim]
+        last = online_context[..., 3 + hidden_dim :]
+        return {
+            "online_summary_evidence": summary_evidence,
+            "online_summary_confidence": summary_confidence,
+            "online_predictor_hidden_state": hidden,
+            "online_predictor_last_message": last,
+            "online_predictor_history_available": history,
+        }
 
     def _reshape_obs_seq(self, obs_flat: torch.Tensor) -> torch.Tensor:
         if self.history_length == 1:
@@ -446,6 +594,7 @@ class R_VITAPolicy:
             available_actions,
             node_attack_direction=neighbor_node_attack_direction,
             deterministic=deterministic,
+            **self._online_step_kwargs(),
         )
 
         values = out["values"]
@@ -454,6 +603,7 @@ class R_VITAPolicy:
         next_rnn_actor = out["next_actor_state"].unsqueeze(1)
         next_rnn_critic = out["next_critic_state"].unsqueeze(1)
         self.last_node_attack_posterior = out["node_attack_posterior"].detach().cpu().numpy()
+        self._capture_online_output(out)
         return values, actions, action_log_probs, next_rnn_actor, next_rnn_critic
 
     def get_values(self, cent_obs, rnn_states_critic, masks):
@@ -492,6 +642,7 @@ class R_VITAPolicy:
         neighbor_node_attack_direction,
         neighbor_channel_noise,
         neighbor_malicious,
+        online_context,
         action,
         masks,
         available_actions=None,
@@ -522,6 +673,9 @@ class R_VITAPolicy:
         )
         neighbor_channel_noise = None if neighbor_channel_noise is None else check(neighbor_channel_noise).to(device=self.device, dtype=torch.float32)
         neighbor_malicious = None if neighbor_malicious is None else check(neighbor_malicious).to(device=self.device, dtype=torch.float32)
+        online_context = (
+            None if online_context is None else check(online_context).to(device=self.device, dtype=torch.float32)
+        )
         action = check(action).to(device=self.device)
         masks = check(masks).to(device=self.device, dtype=torch.float32)
         if available_actions is not None:
@@ -555,6 +709,7 @@ class R_VITAPolicy:
                 masks,
                 available_actions,
                 node_attack_direction=neighbor_node_attack_direction,
+                **self._unpack_online_context(online_context),
             )
             log_probs = eval_out["log_probs"]
             entropy = eval_out["entropy"]
@@ -610,6 +765,14 @@ class R_VITAPolicy:
                 "clean_keep_ratio": float(eval_out["clean_keep_ratio"].item()),
                 "clean_message_keep_ratio": float(eval_out["clean_message_keep_ratio"].item()),
                 "attacked_node_message_leakage_ratio": float(eval_out["attacked_node_message_leakage_ratio"].item()),
+                "online_availability_mean": float(eval_out["online_availability_mean"].item()),
+                "online_clean_message_availability": float(eval_out["online_clean_message_availability"].item()),
+                "online_attacked_node_availability": float(eval_out["online_attacked_node_availability"].item()),
+                "online_recoverable_link_availability": float(eval_out["online_recoverable_link_availability"].item()),
+                "online_recoverable_link_recovery_weight": float(eval_out["online_recoverable_link_recovery_weight"].item()),
+                "online_edge_posterior_attacked_mean": float(eval_out["online_edge_posterior_attacked_mean"].item()),
+                "online_edge_posterior_clean_mean": float(eval_out["online_edge_posterior_clean_mean"].item()),
+                "online_edge_posterior_gap": float(eval_out["online_edge_posterior_gap"].item()),
                 "recoverable_link_keep_ratio": float(eval_out["recoverable_link_keep_ratio"].item()),
                 "good_recovery_keep_ratio": float(eval_out["good_recovery_keep_ratio"].item()),
                 "bad_recovery_keep_ratio": float(eval_out["bad_recovery_keep_ratio"].item()),
@@ -677,6 +840,10 @@ class R_VITAPolicy:
             neighbor_channel_noise = neighbor_channel_noise.view(T, N, neighbor_channel_noise.size(1), neighbor_channel_noise.size(2))
         if neighbor_malicious is not None:
             neighbor_malicious = neighbor_malicious.view(T, N, neighbor_malicious.size(1), -1)
+        if online_context is not None:
+            online_context = online_context.view(
+                T, N, online_context.size(1), online_context.size(2)
+            )
 
         log_probs_list = []
         entropy_list = []
@@ -725,6 +892,14 @@ class R_VITAPolicy:
         malicious_keep_ratio_list = []
         clean_keep_ratio_list = []
         clean_message_keep_ratio_list = []
+        online_availability_mean_list = []
+        online_clean_message_availability_list = []
+        online_attacked_node_availability_list = []
+        online_recoverable_link_availability_list = []
+        online_recoverable_link_recovery_weight_list = []
+        online_edge_posterior_attacked_mean_list = []
+        online_edge_posterior_clean_mean_list = []
+        online_edge_posterior_gap_list = []
         attacked_node_message_leakage_ratio_list = []
         recoverable_link_keep_ratio_list = []
         good_recovery_keep_ratio_list = []
@@ -787,6 +962,9 @@ class R_VITAPolicy:
                 node_attack_direction=(
                     None if neighbor_node_attack_direction is None else neighbor_node_attack_direction[t]
                 ),
+                **self._unpack_online_context(
+                    None if online_context is None else online_context[t]
+                ),
             )
             log_probs_list.append(eval_out["log_probs"])
             entropy_list.append(eval_out["entropy"])
@@ -835,6 +1013,14 @@ class R_VITAPolicy:
             malicious_keep_ratio_list.append(_scalar_metric(eval_out["malicious_keep_ratio"], device=self.device))
             clean_keep_ratio_list.append(_scalar_metric(eval_out["clean_keep_ratio"], device=self.device))
             clean_message_keep_ratio_list.append(_scalar_metric(eval_out["clean_message_keep_ratio"], device=self.device))
+            online_availability_mean_list.append(_scalar_metric(eval_out["online_availability_mean"], device=self.device))
+            online_clean_message_availability_list.append(_scalar_metric(eval_out["online_clean_message_availability"], device=self.device))
+            online_attacked_node_availability_list.append(_scalar_metric(eval_out["online_attacked_node_availability"], device=self.device))
+            online_recoverable_link_availability_list.append(_scalar_metric(eval_out["online_recoverable_link_availability"], device=self.device))
+            online_recoverable_link_recovery_weight_list.append(_scalar_metric(eval_out["online_recoverable_link_recovery_weight"], device=self.device))
+            online_edge_posterior_attacked_mean_list.append(_scalar_metric(eval_out["online_edge_posterior_attacked_mean"], device=self.device))
+            online_edge_posterior_clean_mean_list.append(_scalar_metric(eval_out["online_edge_posterior_clean_mean"], device=self.device))
+            online_edge_posterior_gap_list.append(_scalar_metric(eval_out["online_edge_posterior_gap"], device=self.device))
             attacked_node_message_leakage_ratio_list.append(_scalar_metric(eval_out["attacked_node_message_leakage_ratio"], device=self.device))
             recoverable_link_keep_ratio_list.append(_scalar_metric(eval_out["recoverable_link_keep_ratio"], device=self.device))
             good_recovery_keep_ratio_list.append(_scalar_metric(eval_out["good_recovery_keep_ratio"], device=self.device))
@@ -922,6 +1108,14 @@ class R_VITAPolicy:
         malicious_keep_ratio = torch.stack(malicious_keep_ratio_list, dim=0).mean() if malicious_keep_ratio_list else torch.zeros((), device=self.device)
         clean_keep_ratio = torch.stack(clean_keep_ratio_list, dim=0).mean() if clean_keep_ratio_list else torch.zeros((), device=self.device)
         clean_message_keep_ratio = torch.stack(clean_message_keep_ratio_list, dim=0).mean() if clean_message_keep_ratio_list else torch.zeros((), device=self.device)
+        online_availability_mean = torch.stack(online_availability_mean_list, dim=0).mean() if online_availability_mean_list else torch.zeros((), device=self.device)
+        online_clean_message_availability = torch.stack(online_clean_message_availability_list, dim=0).mean() if online_clean_message_availability_list else torch.zeros((), device=self.device)
+        online_attacked_node_availability = torch.stack(online_attacked_node_availability_list, dim=0).mean() if online_attacked_node_availability_list else torch.zeros((), device=self.device)
+        online_recoverable_link_availability = torch.stack(online_recoverable_link_availability_list, dim=0).mean() if online_recoverable_link_availability_list else torch.zeros((), device=self.device)
+        online_recoverable_link_recovery_weight = torch.stack(online_recoverable_link_recovery_weight_list, dim=0).mean() if online_recoverable_link_recovery_weight_list else torch.zeros((), device=self.device)
+        online_edge_posterior_attacked_mean = torch.stack(online_edge_posterior_attacked_mean_list, dim=0).mean() if online_edge_posterior_attacked_mean_list else torch.zeros((), device=self.device)
+        online_edge_posterior_clean_mean = torch.stack(online_edge_posterior_clean_mean_list, dim=0).mean() if online_edge_posterior_clean_mean_list else torch.zeros((), device=self.device)
+        online_edge_posterior_gap = torch.stack(online_edge_posterior_gap_list, dim=0).mean() if online_edge_posterior_gap_list else torch.zeros((), device=self.device)
         attacked_node_message_leakage_ratio = torch.stack(attacked_node_message_leakage_ratio_list, dim=0).mean() if attacked_node_message_leakage_ratio_list else torch.zeros((), device=self.device)
         recoverable_link_keep_ratio = torch.stack(recoverable_link_keep_ratio_list, dim=0).mean() if recoverable_link_keep_ratio_list else torch.zeros((), device=self.device)
         good_recovery_keep_ratio = torch.stack(good_recovery_keep_ratio_list, dim=0).mean() if good_recovery_keep_ratio_list else torch.zeros((), device=self.device)
@@ -1003,6 +1197,14 @@ class R_VITAPolicy:
             "attacked_edge_keep_ratio": float(attacked_edge_keep_ratio.item()),
             "dynamic_k_mean": float(dynamic_k_mean.item()),
             "dynamic_budget_mean": float(dynamic_budget_mean.item()),
+            "online_availability_mean": float(online_availability_mean.item()),
+            "online_clean_message_availability": float(online_clean_message_availability.item()),
+            "online_attacked_node_availability": float(online_attacked_node_availability.item()),
+            "online_recoverable_link_availability": float(online_recoverable_link_availability.item()),
+            "online_recoverable_link_recovery_weight": float(online_recoverable_link_recovery_weight.item()),
+            "online_edge_posterior_attacked_mean": float(online_edge_posterior_attacked_mean.item()),
+            "online_edge_posterior_clean_mean": float(online_edge_posterior_clean_mean.item()),
+            "online_edge_posterior_gap": float(online_edge_posterior_gap.item()),
             "topk_budget_loss": float(topk_budget_loss.item()),
             "receiver_threshold_mean": float(receiver_threshold_mean.item()),
             "receiver_clean_threshold_mean": float(receiver_clean_threshold_mean.item()),
@@ -1128,6 +1330,7 @@ class R_VITAPolicy:
             available_actions,
             node_attack_direction=neighbor_node_attack_direction,
             deterministic=deterministic,
+            **self._online_step_kwargs(),
             return_debug=collect_debug,
         )
         if collect_debug:
@@ -1145,6 +1348,14 @@ class R_VITAPolicy:
                 "node_attack_prior",
                 "node_attack_posterior",
                 "preliminary_edge_attack_prob",
+                "online_edge_attack_posterior",
+                "online_local_evidence",
+                "online_local_evidence_available",
+                "online_summary_evidence",
+                "online_summary_confidence",
+                "online_safe_availability",
+                "online_clean_weight",
+                "online_recovery_weight",
                 "repair_confidence",
                 "repair_alpha",
                 "recovery_diagnostic_mask",
@@ -1174,4 +1385,5 @@ class R_VITAPolicy:
         else:
             self.last_act_debug = {}
         self.last_node_attack_posterior = out["node_attack_posterior"].detach().cpu().numpy()
+        self._capture_online_output(out)
         return out["actions"], out["next_actor_state"].unsqueeze(1)
