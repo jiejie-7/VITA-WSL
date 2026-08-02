@@ -19,6 +19,10 @@ def _apply_runtime_overrides(
     updates: int | None = None,
     disable_online_attribution: bool = False,
     freeze_message_representation: bool = False,
+    attack_operator: str | None = None,
+    attack_epsilon: float | None = None,
+    attack_pgd_steps: int | None = None,
+    attack_pgd_step_size: float | None = None,
 ) -> dict:
     effective_cfg = copy.deepcopy(cfg)
     if seed is not None:
@@ -33,6 +37,26 @@ def _apply_runtime_overrides(
         effective_cfg.setdefault("model", {})["enable_online_spatiotemporal_attribution"] = False
     if freeze_message_representation:
         effective_cfg.setdefault("model", {})["freeze_message_representation"] = True
+    model_cfg = effective_cfg.setdefault("model", {})
+    if attack_operator is not None:
+        model_cfg["shared_attack_operator"] = str(attack_operator)
+    if attack_epsilon is not None:
+        if float(attack_epsilon) < 0.0:
+            raise ValueError("--attack-epsilon must be non-negative")
+        model_cfg["shared_attack_epsilon"] = float(attack_epsilon)
+    if attack_pgd_steps is not None:
+        if int(attack_pgd_steps) <= 0:
+            raise ValueError("--attack-pgd-steps must be positive")
+        model_cfg["attack_pgd_steps"] = int(attack_pgd_steps)
+    if attack_pgd_step_size is not None:
+        if float(attack_pgd_step_size) <= 0.0:
+            raise ValueError("--attack-pgd-step-size must be positive")
+        model_cfg["attack_pgd_step_size"] = float(attack_pgd_step_size)
+    if (
+        model_cfg.get("shared_attack_operator") == "decision_aware_l2_pgd"
+        and not eval_only
+    ):
+        raise ValueError("decision-aware L2 PGD requires --eval-only")
     if eval_only:
         if not model_dir:
             raise ValueError("--model-dir is required with --eval-only")
@@ -67,6 +91,20 @@ def main() -> None:
         help="Freeze actor/communication encoders for a fair warm-start control.",
     )
     parser.add_argument(
+        "--attack-operator",
+        choices=["norm_bounded_random", "decision_aware_l2_pgd"],
+        default=None,
+        help="Override the shared node-link content attack operator.",
+    )
+    parser.add_argument(
+        "--attack-epsilon",
+        type=float,
+        default=None,
+        help="Override the shared norm-preserving L2 chord budget.",
+    )
+    parser.add_argument("--attack-pgd-steps", type=int, default=None)
+    parser.add_argument("--attack-pgd-step-size", type=float, default=None)
+    parser.add_argument(
         "--recovery-mode",
         choices=[
             "off", "reopen_only", "context", "consensus", "learned", "oracle",
@@ -88,6 +126,10 @@ def main() -> None:
         updates=args.updates,
         disable_online_attribution=args.disable_online_attribution,
         freeze_message_representation=args.freeze_message_representation,
+        attack_operator=args.attack_operator,
+        attack_epsilon=args.attack_epsilon,
+        attack_pgd_steps=args.attack_pgd_steps,
+        attack_pgd_step_size=args.attack_pgd_step_size,
     )
     seed = int(cfg.get("seed", 42))
     set_seed(seed)

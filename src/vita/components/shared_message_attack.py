@@ -7,6 +7,7 @@ import torch
 LEGACY_ATTACK_PROTOCOL = "legacy"
 SHARED_ATTACK_PROTOCOL_V1 = "shared_operator_v1"
 SHARED_ATTACK_PROTOCOL_V2 = "shared_operator_v2"
+DECISION_AWARE_L2_PGD = "decision_aware_l2_pgd"
 # Keep the historical name as an alias for checkpoint/config compatibility.
 SHARED_ATTACK_PROTOCOL = SHARED_ATTACK_PROTOCOL_V1
 SUPPORTED_ATTACK_PROTOCOLS = {
@@ -14,7 +15,10 @@ SUPPORTED_ATTACK_PROTOCOLS = {
     SHARED_ATTACK_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V2,
 }
-SUPPORTED_SHARED_ATTACK_OPERATORS = {"norm_bounded_random"}
+SUPPORTED_SHARED_ATTACK_OPERATORS = {
+    "norm_bounded_random",
+    DECISION_AWARE_L2_PGD,
+}
 
 
 def validate_shared_attack_config(protocol: str, operator: str) -> tuple[str, str]:
@@ -24,6 +28,10 @@ def validate_shared_attack_config(protocol: str, operator: str) -> tuple[str, st
         raise ValueError(f"Unsupported joint attack protocol {protocol!r}")
     if operator not in SUPPORTED_SHARED_ATTACK_OPERATORS:
         raise ValueError(f"Unsupported shared attack operator {operator!r}")
+    if operator == DECISION_AWARE_L2_PGD and protocol != SHARED_ATTACK_PROTOCOL_V2:
+        raise ValueError(
+            "decision-aware L2 PGD requires shared_operator_v2"
+        )
     return protocol, operator
 
 

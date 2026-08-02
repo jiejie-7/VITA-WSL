@@ -742,3 +742,35 @@ sender-aware 状态没有改善跨 seed 泛化，因此随机 sender 共用历�
 审计结果：
 
 `runs/structural_attribution/stage6_message_value/audit/final_result.json`
+
+## 十七、JNL-R016：决策感知 L2-PGD 攻击诊断（实现完成，待正式配对评估）
+
+R016 不是新的防御模块，也不修改 canonical Full。它在冻结 VITA Full checkpoint 上，将 `shared_operator_v2` 的随机单位方向替换为白盒决策感知 L2-PGD，用于检验现有结论是否只在随机扰动下成立。节点与链路内容攻击继续共享同一范数保持算子、弦长 `epsilon=0.2` 和攻击预算；节点方向按环境和 sender 聚合后同时作用于全部出边，链路方向按 receiver-sender 边独立优化，drop 协议保持不变。
+
+攻击目标为干净策略与受攻击策略动作分布的 KL。PGD 只允许在 `eval-only` 路径运行，并强制要求 `shared_operator_v2`；训练 rollout 会直接拒绝该 operator。每一步使用单位 L2 梯度更新攻击方向，避免原始梯度量级过小导致名义上运行、实际上不移动。
+
+工程验收已完成：
+
+- 全量 `172` 项单元测试通过，覆盖动作 KL、sender 方向共享、PGD 目标增益、CLI 传播和防误用约束。
+- 1-episode SC2 smoke 正常退出，包含 `464` 个受影响 receiver-step、`511` 条节点攻击边和 `224` 条链路内容攻击边。
+- 修复前原始梯度更新的平均目标增益为 `-2.92e-10`，属于数值噪声；改为单位梯度后，平均动作 KL 为 `2.96e-6`、目标增益为 `+2.94e-6`，说明优化方向实际生效。
+- 单回合动作翻转率为 `0`、胜率为 `1.0`，均不得作为攻击强度或任务性能结论。
+
+正式 paired evaluation 使用相同 config、checkpoint、评估 seed、攻击采样协议和 `epsilon` 对比 `norm_bounded_random` 与 `decision_aware_l2_pgd`。两条轨迹因动作不同而分叉后，不声明后续逐步攻击 mask 完全相同；PGD 日志中的 `objective_start` 作为同一状态下随机初始方向的局部强度对照。
+
+smoke 日志：
+
+`runs/MMM2/joint_node_link/VITA_pgd_diagnostic/r016_smoke_normalized_seed1001/vita/train.log`
+
+### 17.1 三 seed 正式结果
+
+| Eval seed | Random-L2 胜率 | PGD 胜率 | Random 回报 | PGD 回报 |
+|---:|---:|---:|---:|---:|
+| 1001 | 0.87500 | 0.78125 | 20.3031 | 19.4890 |
+| 1002 | 0.96875 | 0.87500 | 21.0801 | 20.3828 |
+| 1003 | 0.84375 | 0.75000 | 19.7534 | 19.4364 |
+| 均值 | 0.89583 | 0.80208 | 20.3788 | 19.7694 |
+
+三组均完整运行 32 episodes 并以退出码 `0` 结束。PGD 在每个 seed 都比 Random-L2 少赢 `3/32` 局，平均胜率一致下降 `0.09375`，平均回报下降 `0.6094`。PGD 的平均局部动作 KL 从随机初始方向的 `1.64e-8` 提升到 `4.37e-6`，约放大 `267` 倍；平均目标增益为 `4.35e-6`，即时动作翻转率为 `0.0878%`。
+
+结论：R016 证明决策感知 PGD 在相同范数预算下确实比随机方向更强，并揭示 canonical Full 在白盒压力下约 `9.4` 个百分点的胜率缺口。它应作为攻击泛化和压力测试协议，不应被表述为新防御模块或防御性能提升。由于三 seed 只来自同一个冻结训练 checkpoint，该结果也不能替代正式多训练 seed 主结果。

@@ -11,11 +11,185 @@ from onpolicy.utils.util import update_linear_schedule
 
 try:
     from src.vita import VITAAgent, VITAAgentConfig
+    from src.vita.components.shared_message_attack import DECISION_AWARE_L2_PGD
 except ImportError as exc:  # pragma: no cover
     raise ImportError(
         "VITA requires the local `src.vita` package to be importable. "
         "Run training from the repository root so `src/` is on PYTHONPATH."
     ) from exc
+
+
+def _action_distribution_kl(
+    clean_logits: torch.Tensor,
+    attacked_logits: torch.Tensor,
+) -> torch.Tensor:
+    if clean_logits.shape != attacked_logits.shape:
+        raise ValueError("clean and attacked logits must have identical shapes")
+    clean_log_prob = torch.log_softmax(clean_logits, dim=-1)
+    attacked_log_prob = torch.log_softmax(attacked_logits, dim=-1)
+    clean_prob = clean_log_prob.exp()
+    return (clean_prob * (clean_log_prob - attacked_log_prob)).sum(
+        dim=-1, keepdim=True
+    )
+
+
+def _synchronize_sender_tensor(
+    values: torch.Tensor,
+    sender_ids: torch.Tensor,
+    active_mask: torch.Tensor,
+    *,
+    num_agents: int,
+) -> torch.Tensor:
+    """Average values over each environment-sender broadcast group."""
+    if values.dim() != 3:
+        raise ValueError("values must have shape [receiver_batch, slots, feature]")
+    if sender_ids.shape != values.shape[:2]:
+        raise ValueError("sender_ids must match values")
+    if active_mask.shape != (*values.shape[:2], 1):
+        raise ValueError("active_mask must match values")
+    if num_agents <= 0 or values.size(0) % int(num_agents) != 0:
+        raise ValueError("receiver batch must be divisible by num_agents")
+
+    batch, slots, feature = values.shape
+    env_ids = torch.arange(batch, device=values.device) // int(num_agents)
+    env_ids = env_ids[:, None].expand(batch, slots)
+    safe_sender = sender_ids.long().clamp(0, int(num_agents) - 1)
+    group_ids = env_ids * int(num_agents) + safe_sender
+    active = active_mask.squeeze(-1) > 0.5
+    flat_values = values.reshape(-1, feature)
+    flat_groups = group_ids.reshape(-1)
+    flat_active = active.reshape(-1)
+    group_count = (batch // int(num_agents)) * int(num_agents)
+    sums = torch.zeros(
+        group_count, feature, device=values.device, dtype=values.dtype
+    )
+    counts = torch.zeros(
+        group_count, 1, device=values.device, dtype=values.dtype
+    )
+    if bool(flat_active.any()):
+        sums.index_add_(0, flat_groups[flat_active], flat_values[flat_active])
+        counts.index_add_(
+            0,
+            flat_groups[flat_active],
+            torch.ones(
+                int(flat_active.sum().item()),
+                1,
+                device=values.device,
+                dtype=values.dtype,
+            ),
+        )
+    grouped = sums / counts.clamp_min(1.0)
+    expanded = grouped[flat_groups].reshape(batch, slots, feature)
+    return torch.where(active.unsqueeze(-1), expanded, torch.zeros_like(expanded))
+
+
+def _unit_or_previous(
+    candidate: torch.Tensor,
+    previous: torch.Tensor,
+    active_mask: torch.Tensor,
+) -> torch.Tensor:
+    norm = candidate.norm(p=2, dim=-1, keepdim=True)
+    normalized = candidate / norm.clamp_min(1e-8)
+    fallback = previous / previous.norm(p=2, dim=-1, keepdim=True).clamp_min(1e-8)
+    normalized = torch.where(norm > 1e-8, normalized, fallback)
+    return normalized * active_mask
+
+
+def _normalize_active_gradient(
+    gradient: torch.Tensor, active_mask: torch.Tensor
+) -> torch.Tensor:
+    norm = gradient.norm(p=2, dim=-1, keepdim=True)
+    normalized = gradient / norm.clamp_min(1e-12)
+    return torch.where(
+        norm > 1e-12, normalized, torch.zeros_like(gradient)
+    ) * active_mask
+
+
+def _optimize_attack_directions(
+    *,
+    initial_node_direction: torch.Tensor,
+    initial_edge_direction: torch.Tensor,
+    node_mask: torch.Tensor,
+    edge_mask: torch.Tensor,
+    sender_ids: torch.Tensor,
+    num_agents: int,
+    steps: int,
+    step_size: float,
+    objective_fn,
+):
+    if initial_node_direction.shape != initial_edge_direction.shape:
+        raise ValueError("node and edge directions must have identical shapes")
+    if node_mask.shape != (*initial_node_direction.shape[:2], 1):
+        raise ValueError("node mask must match attack directions")
+    if edge_mask.shape != node_mask.shape:
+        raise ValueError("edge mask must match node mask")
+    if steps <= 0 or step_size <= 0.0:
+        raise ValueError("PGD steps and step size must be positive")
+
+    node_mask = node_mask.to(initial_node_direction.dtype).clamp(0.0, 1.0)
+    edge_mask = edge_mask.to(initial_edge_direction.dtype).clamp(0.0, 1.0)
+    node_direction = _synchronize_sender_tensor(
+        initial_node_direction, sender_ids, node_mask, num_agents=num_agents
+    )
+    node_direction = _unit_or_previous(
+        node_direction, initial_node_direction, node_mask
+    ).detach()
+    edge_direction = _unit_or_previous(
+        initial_edge_direction, initial_edge_direction, edge_mask
+    ).detach()
+
+    objective_start = 0.0
+    for step in range(int(steps)):
+        node_variable = node_direction.detach().requires_grad_(True)
+        edge_variable = edge_direction.detach().requires_grad_(True)
+        objective, _ = objective_fn(node_variable, edge_variable)
+        if objective.ndim != 0 or not bool(torch.isfinite(objective)):
+            raise ValueError("PGD objective must be a finite scalar")
+        if step == 0:
+            objective_start = float(objective.detach().item())
+        if objective.requires_grad:
+            node_grad, edge_grad = torch.autograd.grad(
+                objective, (node_variable, edge_variable), allow_unused=True
+            )
+            node_grad = (
+                torch.zeros_like(node_variable)
+                if node_grad is None
+                else node_grad
+            )
+            edge_grad = (
+                torch.zeros_like(edge_variable)
+                if edge_grad is None
+                else edge_grad
+            )
+        else:
+            node_grad = torch.zeros_like(node_variable)
+            edge_grad = torch.zeros_like(edge_variable)
+        node_grad = _synchronize_sender_tensor(
+            node_grad, sender_ids, node_mask, num_agents=num_agents
+        )
+        node_grad = _normalize_active_gradient(node_grad, node_mask)
+        edge_grad = _normalize_active_gradient(edge_grad, edge_mask)
+        node_direction = _unit_or_previous(
+            node_direction + float(step_size) * node_grad,
+            node_direction,
+            node_mask,
+        ).detach()
+        node_direction = _synchronize_sender_tensor(
+            node_direction, sender_ids, node_mask, num_agents=num_agents
+        ).detach()
+        edge_direction = _unit_or_previous(
+            edge_direction + float(step_size) * edge_grad,
+            edge_direction,
+            edge_mask,
+        ).detach()
+
+    final_objective, _ = objective_fn(node_direction, edge_direction)
+    objective_end = float(final_objective.detach().item())
+    return node_direction, edge_direction, {
+        "objective_start": objective_start,
+        "objective_end": objective_end,
+        "objective_gain": objective_end - objective_start,
+    }
 
 
 def _schedule_coeff(elapsed: int, warmup: int) -> float:
@@ -338,6 +512,7 @@ class R_VITAPolicy:
         self._neighbor_channel_masks: Optional[np.ndarray] = None
         self._neighbor_channel_noise: Optional[np.ndarray] = None
         self._neighbor_node_attack_direction: Optional[np.ndarray] = None
+        self._neighbor_sender_ids: Optional[np.ndarray] = None
         self._online_summary_evidence: Optional[np.ndarray] = None
         self._online_summary_confidence: Optional[np.ndarray] = None
         self._online_predictor_hidden_state: Optional[np.ndarray] = None
@@ -353,6 +528,15 @@ class R_VITAPolicy:
         self.enable_act_debug = False
         self.last_act_debug: dict[str, np.ndarray] = {}
         self.last_eval_critic_value: np.ndarray | None = None
+        self._attack_pgd_steps = int(
+            max(1, getattr(args, "vita_attack_pgd_steps", 5))
+        )
+        self._attack_pgd_step_size = float(
+            max(1e-6, getattr(args, "vita_attack_pgd_step_size", 0.5))
+        )
+        self._num_agents = int(getattr(args, "num_agents", 1))
+        self.last_attack_debug: dict[str, float] = {}
+
 
         self._vita_comm_delay = int(getattr(args, "vita_comm_delay_updates", 0))
         self._vita_comm_warmup = int(getattr(args, "vita_comm_warmup_updates", 0))
@@ -403,6 +587,7 @@ class R_VITAPolicy:
         neighbor_channel_noise: Optional[np.ndarray] = None,
         neighbor_node_attack_direction: Optional[np.ndarray] = None,
         online_summary_evidence: Optional[np.ndarray] = None,
+        neighbor_sender_ids: Optional[np.ndarray] = None,
         online_summary_confidence: Optional[np.ndarray] = None,
         online_predictor_hidden_state: Optional[np.ndarray] = None,
         online_predictor_last_message: Optional[np.ndarray] = None,
@@ -417,6 +602,7 @@ class R_VITAPolicy:
         self._neighbor_channel_noise = neighbor_channel_noise
         self._neighbor_node_attack_direction = neighbor_node_attack_direction
         self._online_summary_evidence = online_summary_evidence
+        self._neighbor_sender_ids = neighbor_sender_ids
         self._online_summary_confidence = online_summary_confidence
         self._online_predictor_hidden_state = online_predictor_hidden_state
         self._online_predictor_last_message = online_predictor_last_message
@@ -536,6 +722,11 @@ class R_VITAPolicy:
         available_actions=None,
         deterministic: bool = False,
     ):
+        if self.agent.cfg.shared_attack_operator == DECISION_AWARE_L2_PGD:
+            raise RuntimeError(
+                "decision-aware PGD is evaluation-only and cannot run in "
+                "the rollout/training get_actions path"
+            )
         if self._neighbor_obs is None or self._neighbor_masks is None:
             raise RuntimeError("VITA step context (neighbor_obs/masks) was not set before get_actions().")
 
@@ -1276,6 +1467,140 @@ class R_VITAPolicy:
             dist_entropy = entropy.mean()
         return values, log_probs, dist_entropy, kl_loss, trust_loss, vib_consistency_loss, belief_prior_loss, debug
 
+    def _decision_aware_attack_directions(
+        self,
+        *,
+        obs_seq: torch.Tensor,
+        neighbor_seq: torch.Tensor,
+        neighbor_masks: torch.Tensor,
+        neighbor_channel_masks: torch.Tensor,
+        neighbor_channel_noise: torch.Tensor,
+        neighbor_actions: torch.Tensor | None,
+        neighbor_malicious: torch.Tensor,
+        neighbor_node_prior: torch.Tensor | None,
+        node_attack_direction: torch.Tensor,
+        rnn_states_actor: torch.Tensor,
+        masks: torch.Tensor,
+        available_actions: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        if self._neighbor_sender_ids is None:
+            raise RuntimeError(
+                "decision-aware PGD requires neighbor_sender_ids"
+            )
+        sender_ids = check(self._neighbor_sender_ids).to(
+            device=self.device, dtype=torch.long
+        )
+        node_mask = neighbor_malicious * neighbor_masks
+        edge_mask = (
+            neighbor_channel_noise.abs().sum(dim=-1, keepdim=True) > 1e-8
+        ).to(neighbor_masks.dtype)
+        edge_mask = edge_mask * neighbor_masks * neighbor_channel_masks
+        affected = (
+            torch.maximum(node_mask, edge_mask).amax(dim=1) > 0.5
+        ).to(neighbor_masks.dtype)
+        if not bool((affected > 0.0).any()):
+            self.last_attack_debug = {
+                "action_kl": 0.0,
+                "action_flip_rate": 0.0,
+                "objective_start": 0.0,
+                "objective_end": 0.0,
+                "objective_gain": 0.0,
+                "affected_receivers": 0.0,
+                "node_edges": 0.0,
+                "link_edges": 0.0,
+            }
+            return node_attack_direction, neighbor_channel_noise
+
+        online_kwargs = self._online_step_kwargs()
+        with torch.enable_grad():
+            clean_logits = self.agent.attack_action_logits(
+                obs_seq,
+                neighbor_seq,
+                neighbor_masks,
+                neighbor_channel_masks,
+                torch.zeros_like(neighbor_channel_noise),
+                neighbor_actions,
+                torch.zeros_like(neighbor_malicious),
+                neighbor_node_prior,
+                rnn_states_actor[:, 0],
+                masks,
+                available_actions,
+                node_attack_direction=torch.zeros_like(node_attack_direction),
+                **online_kwargs,
+            ).detach()
+
+            def objective_fn(
+                node_direction: torch.Tensor,
+                edge_direction: torch.Tensor,
+            ) -> tuple[torch.Tensor, torch.Tensor]:
+                attacked_logits = self.agent.attack_action_logits(
+                    obs_seq,
+                    neighbor_seq,
+                    neighbor_masks,
+                    neighbor_channel_masks,
+                    edge_direction,
+                    neighbor_actions,
+                    neighbor_malicious,
+                    neighbor_node_prior,
+                    rnn_states_actor[:, 0],
+                    masks,
+                    available_actions,
+                    node_attack_direction=node_direction,
+                    **online_kwargs,
+                )
+                per_receiver_kl = _action_distribution_kl(
+                    clean_logits, attacked_logits
+                )
+                objective = (
+                    per_receiver_kl * affected
+                ).sum() / affected.sum().clamp_min(1.0)
+                return objective, attacked_logits
+
+            (
+                optimized_node_direction,
+                optimized_edge_direction,
+                optimization_debug,
+            ) = _optimize_attack_directions(
+                initial_node_direction=node_attack_direction,
+                initial_edge_direction=neighbor_channel_noise,
+                node_mask=node_mask,
+                edge_mask=edge_mask,
+                sender_ids=sender_ids,
+                num_agents=self._num_agents,
+                steps=self._attack_pgd_steps,
+                step_size=self._attack_pgd_step_size,
+                objective_fn=objective_fn,
+            )
+            with torch.no_grad():
+                _, final_logits = objective_fn(
+                    optimized_node_direction,
+                    optimized_edge_direction,
+                )
+                final_kl = _action_distribution_kl(
+                    clean_logits, final_logits
+                )
+                final_flip = (
+                    clean_logits.argmax(dim=-1)
+                    != final_logits.argmax(dim=-1)
+                ).to(final_kl.dtype).unsqueeze(-1)
+                denom = affected.sum().clamp_min(1.0)
+                self.last_attack_debug = {
+                    "action_kl": float(
+                        ((final_kl * affected).sum() / denom).item()
+                    ),
+                    "action_flip_rate": float(
+                        ((final_flip * affected).sum() / denom).item()
+                    ),
+                    "affected_receivers": float(affected.sum().item()),
+                    "node_edges": float(node_mask.sum().item()),
+                    "link_edges": float(edge_mask.sum().item()),
+                    **optimization_debug,
+                }
+        return (
+            optimized_node_direction.detach(),
+            optimized_edge_direction.detach(),
+        )
+
     def act(self, obs, rnn_states_actor, masks, available_actions=None, deterministic: bool = False):
         if self._neighbor_obs is None or self._neighbor_masks is None:
             raise RuntimeError("VITA step context (neighbor_obs/masks) was not set before act().")
@@ -1312,6 +1637,43 @@ class R_VITAPolicy:
         neighbor_seq = self._reshape_neighbor_seq(neighbor_obs)
         dummy_state = torch.zeros(obs.size(0), self.state_dim, device=self.device, dtype=torch.float32)
         dummy_critic = torch.zeros_like(rnn_states_actor)
+
+        if self.agent.cfg.shared_attack_operator == DECISION_AWARE_L2_PGD:
+            required_attack_context = {
+                "neighbor_channel_masks": neighbor_channel_masks,
+                "neighbor_channel_noise": neighbor_channel_noise,
+                "neighbor_malicious": neighbor_malicious,
+                "node_attack_direction": neighbor_node_attack_direction,
+            }
+            missing = [
+                name
+                for name, value in required_attack_context.items()
+                if value is None
+            ]
+            if missing:
+                raise RuntimeError(
+                    "decision-aware PGD context is incomplete: "
+                    + ", ".join(missing)
+                )
+            (
+                neighbor_node_attack_direction,
+                neighbor_channel_noise,
+            ) = self._decision_aware_attack_directions(
+                obs_seq=obs_seq,
+                neighbor_seq=neighbor_seq,
+                neighbor_masks=neighbor_masks,
+                neighbor_channel_masks=neighbor_channel_masks,
+                neighbor_channel_noise=neighbor_channel_noise,
+                neighbor_actions=neighbor_actions,
+                neighbor_malicious=neighbor_malicious,
+                neighbor_node_prior=neighbor_node_prior,
+                node_attack_direction=neighbor_node_attack_direction,
+                rnn_states_actor=rnn_states_actor,
+                masks=masks,
+                available_actions=available_actions,
+            )
+        else:
+            self.last_attack_debug = {}
 
         collect_debug = bool(getattr(self, "enable_act_debug", False))
         out = self.agent.act(

@@ -2445,6 +2445,71 @@ class VITAAgent(torch.nn.Module):
         values = self.value_head(critic_feat)
         return values, next_critic.squeeze(0)
 
+    def attack_action_logits(
+        self,
+        obs_seq: torch.Tensor,
+        neighbor_seq: torch.Tensor,
+        neighbor_mask: torch.Tensor | None,
+        channel_mask: torch.Tensor | None,
+        channel_noise: torch.Tensor | None,
+        neighbor_next_actions: torch.Tensor | None,
+        neighbor_malicious: torch.Tensor | None,
+        node_attack_prior: torch.Tensor | None,
+        rnn_states_actor: torch.Tensor,
+        masks: torch.Tensor,
+        avail_actions: torch.Tensor | None,
+        *,
+        node_attack_direction: torch.Tensor | None = None,
+        online_summary_evidence: torch.Tensor | None = None,
+        online_summary_confidence: torch.Tensor | None = None,
+        online_predictor_hidden_state: torch.Tensor | None = None,
+        online_predictor_last_message: torch.Tensor | None = None,
+        online_predictor_history_available: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return differentiable actor logits for evaluation-time attacks."""
+        self_feat, _ = self.actor_encoder(
+            obs_seq, rnn_states_actor.unsqueeze(0), masks
+        )
+        belief_out = self._compute_belief_prior(
+            self_feat, rnn_states_actor, masks, training=False
+        )
+        receiver_context = (
+            belief_out["receiver_context"]
+            if bool(getattr(self.cfg, "enable_belief_router", False))
+            else None
+        )
+        comm_out = self._comm_forward(
+            self_feat,
+            neighbor_seq,
+            neighbor_mask,
+            channel_mask,
+            channel_noise,
+            neighbor_next_actions,
+            neighbor_malicious=neighbor_malicious,
+            node_attack_prior=node_attack_prior,
+            avail_actions=avail_actions,
+            receiver_context=receiver_context,
+            receiver_self_conf=belief_out["self_conf"],
+            deterministic=True,
+            online_summary_evidence=online_summary_evidence,
+            online_summary_confidence=online_summary_confidence,
+            online_predictor_hidden_state=online_predictor_hidden_state,
+            online_predictor_last_message=online_predictor_last_message,
+            online_predictor_history_available=(
+                online_predictor_history_available
+            ),
+            training=False,
+            collect_debug=False,
+            node_attack_direction=node_attack_direction,
+        )
+        fused, _ = self._belief_route(
+            self_feat,
+            comm_out["comm_feat"],
+            comm_out,
+            belief_out,
+        )
+        return self._mask_logits(self.policy_head(fused), avail_actions)
+
     def act(
         self,
         obs_seq: torch.Tensor,

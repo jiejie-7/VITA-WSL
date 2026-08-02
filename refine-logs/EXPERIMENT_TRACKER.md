@@ -129,3 +129,4 @@ JNL-201 路径：
 | JNL-R013 | F3a 无标签自隔离 | `diagnose_self_quarantine_attribution.py` | FAILED | 来源 AUROC `0.97178`，但正常节点错误隔离 `26.53%`、检测延迟 `3.76` 步 |
 | JNL-R014 | F3b 自隔离加持久-瞬时滤波 | `diagnose_temporal_self_quarantine_attribution.py` | DONE | 独立攻击种子：来源 AUROC `0.99654`、错误隔离 `2.21%`、可见攻击检测率 `98.79%`、首次可见延迟 `0.33` 步、暴露 `0.30` 条 |
 | JNL-R015 | F3c 一步延迟量化受攻击摘要 | `diagnose_delayed_quantized_summary_attribution.py` | CONDITIONAL | 来源 AUROC `0.96869`，相对本地 `+0.07129`、相对打乱 `+0.32040`；错误隔离 `2.37%`；检测率 `93.92%`；开销 `1.04%`；未过固定门槛，但允许最小冻结在线验证 |
+| JNL-R016 | 决策感知同预算 L2-PGD 攻击诊断 | frozen canonical Full + `shared_operator_v2` | DONE | 3 seed x 32 episodes 全部退出码 `0`；Random/PGD 平均胜率 `89.58%/80.21%`，每个 seed 均下降 `9.375` 个百分点；平均回报 `20.3788/19.7694`；局部动作 KL 从随机起点 `1.64e-8` 提升到 `4.37e-6`（约 `267x`），证明 PGD 是有效压力攻击，但不代表新防御取得增益 |

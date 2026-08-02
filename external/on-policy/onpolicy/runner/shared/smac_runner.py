@@ -1635,6 +1635,9 @@ class SMACRunner(Runner):
                 step_context_kwargs["neighbor_node_attack_direction"] = neighbor_node_attack_direction.reshape(
                     -1, neighbor_node_attack_direction.shape[2], neighbor_node_attack_direction.shape[3]
                 )
+                step_context_kwargs["neighbor_sender_ids"] = neighbor_idx.reshape(
+                    -1, neighbor_idx.shape[2]
+                )
             self.trainer.policy.set_step_context(
                 neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
                 neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
@@ -2050,6 +2053,16 @@ class SMACRunner(Runner):
             "content_action_flip_sum": 0.0,
             "content_comm_delta_norm_sum": 0.0,
         }
+        eval_attack_totals = {
+            "affected_receivers": 0.0,
+            "action_kl_sum": 0.0,
+            "action_flip_rate_sum": 0.0,
+            "objective_start_sum": 0.0,
+            "objective_end_sum": 0.0,
+            "objective_gain_sum": 0.0,
+            "node_edges": 0.0,
+            "link_edges": 0.0,
+        }
         if self._uses_neighbor_comm():
             eval_positions = np.zeros((self.n_eval_rollout_threads, self.num_agents, 2), dtype=np.float32)
             eval_alive = np.ones((self.n_eval_rollout_threads, self.num_agents), dtype=np.float32)
@@ -2180,6 +2193,9 @@ class SMACRunner(Runner):
                             step_context_kwargs["neighbor_node_attack_direction"] = neighbor_node_attack_direction.reshape(
                                 -1, neighbor_node_attack_direction.shape[2], neighbor_node_attack_direction.shape[3]
                             )
+                            step_context_kwargs["neighbor_sender_ids"] = neighbor_idx.reshape(
+                                -1, neighbor_idx.shape[2]
+                            )
                         self.trainer.policy.set_step_context(
                             neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
                             neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
@@ -2203,6 +2219,31 @@ class SMACRunner(Runner):
                                                 np.concatenate(eval_masks),
                                                 np.concatenate(eval_available_actions),
                                                 deterministic=True)
+                if self.algorithm_name == "rvita":
+                    attack_debug = getattr(
+                        self.trainer.policy, "last_attack_debug", {}
+                    )
+                    affected = float(
+                        attack_debug.get("affected_receivers", 0.0)
+                    )
+                    if affected > 0.0:
+                        eval_attack_totals["affected_receivers"] += affected
+                        for key in (
+                            "action_kl",
+                            "action_flip_rate",
+                            "objective_start",
+                            "objective_end",
+                            "objective_gain",
+                        ):
+                            eval_attack_totals[f"{key}_sum"] += (
+                                float(attack_debug.get(key, 0.0)) * affected
+                            )
+                        eval_attack_totals["node_edges"] += float(
+                            attack_debug.get("node_edges", 0.0)
+                        )
+                        eval_attack_totals["link_edges"] += float(
+                            attack_debug.get("link_edges", 0.0)
+                        )
                 eval_actions = np.array(np.split(_t2n(eval_actions), self.n_eval_rollout_threads))
                 eval_rnn_states = np.array(np.split(_t2n(eval_rnn_states), self.n_eval_rollout_threads))
                 if self._uses_neighbor_comm() and self.algorithm_name == "rvita":
@@ -2355,6 +2396,41 @@ class SMACRunner(Runner):
                         "eval_win_rate": float(eval_win_rate),
                         "eval_episode_reward": float(eval_episode_rewards.mean()) if eval_episode_rewards.size else 0.0,
                     }
+                    attack_count = eval_attack_totals["affected_receivers"]
+                    if attack_count > 0.0:
+                        payload.update(
+                            {
+                                "eval_attack_affected_receivers": float(
+                                    attack_count
+                                ),
+                                "eval_attack_action_kl": float(
+                                    eval_attack_totals["action_kl_sum"]
+                                    / attack_count
+                                ),
+                                "eval_attack_action_flip_rate": float(
+                                    eval_attack_totals["action_flip_rate_sum"]
+                                    / attack_count
+                                ),
+                                "eval_attack_objective_start": float(
+                                    eval_attack_totals["objective_start_sum"]
+                                    / attack_count
+                                ),
+                                "eval_attack_objective_end": float(
+                                    eval_attack_totals["objective_end_sum"]
+                                    / attack_count
+                                ),
+                                "eval_attack_objective_gain": float(
+                                    eval_attack_totals["objective_gain_sum"]
+                                    / attack_count
+                                ),
+                                "eval_attack_node_edges": float(
+                                    eval_attack_totals["node_edges"]
+                                ),
+                                "eval_attack_link_edges": float(
+                                    eval_attack_totals["link_edges"]
+                                ),
+                            }
+                        )
                     if self._vita_online_attribution_enable:
                         summary_bytes = (
                             self._vita_eval_online_summary_bytes

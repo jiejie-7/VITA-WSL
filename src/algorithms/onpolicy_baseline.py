@@ -257,6 +257,12 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += [
             "--vita_shared_attack_epsilon", str(_as_float(model_cfg.get("shared_attack_epsilon", 0.25), name="model.shared_attack_epsilon"))
         ]
+        args += [
+            "--vita_attack_pgd_steps", str(_as_int(model_cfg.get("attack_pgd_steps", 5), name="model.attack_pgd_steps"))
+        ]
+        args += [
+            "--vita_attack_pgd_step_size", str(_as_float(model_cfg.get("attack_pgd_step_size", 0.5), name="model.attack_pgd_step_size"))
+        ]
         if bool(model_cfg.get("enable_dynamic_topk", False)):
             _flag_store_true(args, "vita_enable_dynamic_topk", True)
         args += ["--vita_dynamic_topk_min_k", str(_as_int(model_cfg.get("dynamic_topk_min_k", 1), name="model.dynamic_topk_min_k"))]
