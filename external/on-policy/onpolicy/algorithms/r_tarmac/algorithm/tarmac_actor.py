@@ -62,6 +62,9 @@ class TarMACActor(nn.Module):
             enable=self._joint_node_attack_enable,
             attack_budget=float(max(0.0, getattr(args, "vita_node_attack_budget", 0.0))),
             perturb_scale=float(max(0.0, getattr(args, "vita_node_attack_perturb_scale", 0.25))),
+            joint_attack_protocol=str(getattr(args, "vita_joint_attack_protocol", "legacy")),
+            shared_attack_operator=str(getattr(args, "vita_shared_attack_operator", "norm_bounded_random")),
+            shared_attack_epsilon=float(max(0.0, getattr(args, "vita_shared_attack_epsilon", 0.25))),
         )
         self.edge_attacker = EdgeAttackModel(
             enable=self._joint_edge_attack_enable,
@@ -70,6 +73,9 @@ class TarMACActor(nn.Module):
             perturb_budget=float(max(0.0, getattr(args, "vita_edge_attack_perturb_budget", 0.0))),
             perturb_scale=float(max(0.0, getattr(args, "vita_edge_attack_perturb_scale", 0.25))),
             relative_perturb=bool(getattr(args, "vita_edge_attack_relative_perturb", False)),
+            joint_attack_protocol=str(getattr(args, "vita_joint_attack_protocol", "legacy")),
+            shared_attack_operator=str(getattr(args, "vita_shared_attack_operator", "norm_bounded_random")),
+            shared_attack_epsilon=float(max(0.0, getattr(args, "vita_shared_attack_epsilon", 0.25))),
         )
 
         if self._joint_edge_stale_budget > 0.0:
@@ -134,6 +140,7 @@ class TarMACActor(nn.Module):
         neighbor_masks,
         receiver_context,
         neighbor_malicious=None,
+        neighbor_node_attack_direction=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         *,
@@ -150,6 +157,7 @@ class TarMACActor(nn.Module):
             sender_masks,
             attack_mask=node_attack_mask,
             training=training,
+            perturb_direction=neighbor_node_attack_direction,
         )
         sender_comm = node_attack_out["attacked_feat"]
         node_attack_mask = node_attack_out["attack_mask"] * sender_masks
@@ -201,6 +209,7 @@ class TarMACActor(nn.Module):
         neighbor_masks,
         neighbor_rnn_states=None,
         neighbor_malicious=None,
+        neighbor_node_attack_direction=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         training: bool = False,
@@ -215,6 +224,7 @@ class TarMACActor(nn.Module):
             env_masks,
             hidden_state,
             neighbor_malicious,
+            neighbor_node_attack_direction,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=training,
@@ -268,6 +278,7 @@ class TarMACActor(nn.Module):
         neighbor_masks,
         neighbor_rnn_states=None,
         neighbor_malicious=None,
+        neighbor_node_attack_direction=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         training: bool = False,
@@ -294,6 +305,7 @@ class TarMACActor(nn.Module):
             neighbor_masks,
             neighbor_rnn_states,
             neighbor_malicious,
+            neighbor_node_attack_direction,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=training,
@@ -316,6 +328,7 @@ class TarMACActor(nn.Module):
         neighbor_masks,
         neighbor_rnn_states=None,
         neighbor_malicious=None,
+        neighbor_node_attack_direction=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         training: bool = False,
@@ -329,6 +342,10 @@ class TarMACActor(nn.Module):
         masks = masks.view(t_steps, n_batch, -1)
         neighbor_obs = neighbor_obs.view(t_steps, n_batch, neighbor_obs.size(1), -1)
         neighbor_masks = neighbor_masks.view(t_steps, n_batch, neighbor_masks.size(1), -1)
+        if neighbor_node_attack_direction is not None:
+            neighbor_node_attack_direction = neighbor_node_attack_direction.view(
+                t_steps, n_batch, neighbor_node_attack_direction.size(1), -1
+            )
         if neighbor_malicious is not None:
             neighbor_malicious = neighbor_malicious.view(
                 t_steps, n_batch, neighbor_malicious.size(1), -1
@@ -376,6 +393,7 @@ class TarMACActor(nn.Module):
                 neighbor_masks[t],
                 None if neighbor_rnn_states is None else neighbor_rnn_states[t],
                 None if neighbor_malicious is None else neighbor_malicious[t],
+                None if neighbor_node_attack_direction is None else neighbor_node_attack_direction[t],
                 None if neighbor_channel_masks is None else neighbor_channel_masks[t],
                 None if neighbor_channel_noise is None else neighbor_channel_noise[t],
                 training=training,
@@ -401,6 +419,7 @@ class TarMACActor(nn.Module):
         neighbor_masks,
         neighbor_rnn_states=None,
         neighbor_malicious=None,
+        neighbor_node_attack_direction=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
         training: bool = False,
@@ -414,6 +433,8 @@ class TarMACActor(nn.Module):
         neighbor_masks = check(neighbor_masks).to(**self.tpdv)
         if neighbor_malicious is not None:
             neighbor_malicious = check(neighbor_malicious).to(**self.tpdv)
+        if neighbor_node_attack_direction is not None:
+            neighbor_node_attack_direction = check(neighbor_node_attack_direction).to(**self.tpdv)
         if neighbor_channel_masks is not None:
             neighbor_channel_masks = check(neighbor_channel_masks).to(**self.tpdv)
         if neighbor_channel_noise is not None:
@@ -428,6 +449,7 @@ class TarMACActor(nn.Module):
                 neighbor_masks,
                 neighbor_rnn_states,
                 neighbor_malicious,
+                neighbor_node_attack_direction,
                 neighbor_channel_masks,
                 neighbor_channel_noise,
                 training=training,
@@ -440,6 +462,7 @@ class TarMACActor(nn.Module):
             neighbor_masks,
             neighbor_rnn_states,
             neighbor_malicious,
+            neighbor_node_attack_direction,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=training,
@@ -452,6 +475,41 @@ class TarMACActor(nn.Module):
             logits = logits.masked_fill(available_actions <= 0.0, -1e10)
         return FixedCategorical(logits=logits)
 
+    def attack_action_logits(
+        self,
+        obs,
+        rnn_states,
+        masks,
+        available_actions,
+        *,
+        neighbor_obs,
+        neighbor_rnn_states,
+        neighbor_masks,
+        neighbor_malicious,
+        neighbor_node_attack_direction,
+        neighbor_channel_masks,
+        neighbor_channel_noise,
+    ):
+        """Return action logits without sampling or mutating recurrent state."""
+        features, _next_rnn_states, _debug = self._features(
+            obs,
+            rnn_states,
+            masks,
+            neighbor_obs,
+            neighbor_masks,
+            neighbor_rnn_states,
+            neighbor_malicious,
+            neighbor_node_attack_direction,
+            neighbor_channel_masks,
+            neighbor_channel_noise,
+            training=False,
+        )
+        logits = self.action_head(features)
+        if available_actions is not None:
+            available_actions = check(available_actions).to(**self.tpdv)
+            logits = logits.masked_fill(available_actions <= 0.0, -1e10)
+        return logits
+
     def forward(
         self,
         obs,
@@ -463,6 +521,7 @@ class TarMACActor(nn.Module):
         neighbor_rnn_states=None,
         neighbor_masks=None,
         neighbor_malicious=None,
+        neighbor_node_attack_direction=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
     ):
@@ -474,6 +533,7 @@ class TarMACActor(nn.Module):
             neighbor_masks,
             neighbor_rnn_states,
             neighbor_malicious,
+            neighbor_node_attack_direction,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=False,
@@ -495,6 +555,7 @@ class TarMACActor(nn.Module):
         neighbor_rnn_states=None,
         neighbor_masks=None,
         neighbor_malicious=None,
+        neighbor_node_attack_direction=None,
         neighbor_channel_masks=None,
         neighbor_channel_noise=None,
     ):
@@ -506,6 +567,7 @@ class TarMACActor(nn.Module):
             neighbor_masks,
             neighbor_rnn_states,
             neighbor_malicious,
+            neighbor_node_attack_direction,
             neighbor_channel_masks,
             neighbor_channel_noise,
             training=True,

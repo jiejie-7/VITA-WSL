@@ -361,6 +361,19 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_edge_attack_perturb_scale", str(_as_float(model_cfg.get("edge_attack_perturb_scale", 0.25), name="model.edge_attack_perturb_scale"))]
         if bool(model_cfg.get("edge_attack_relative_perturb", False)):
             _flag_store_true(args, "vita_edge_attack_relative_perturb", True)
+        args += ["--vita_joint_attack_protocol", str(model_cfg.get("joint_attack_protocol", "legacy"))]
+        args += [
+            "--vita_shared_attack_operator", str(model_cfg.get("shared_attack_operator", "norm_bounded_random"))
+        ]
+        args += [
+            "--vita_shared_attack_epsilon", str(_as_float(model_cfg.get("shared_attack_epsilon", 0.25), name="model.shared_attack_epsilon"))
+        ]
+        args += [
+            "--vita_attack_pgd_steps", str(_as_int(model_cfg.get("attack_pgd_steps", 5), name="model.attack_pgd_steps"))
+        ]
+        args += [
+            "--vita_attack_pgd_step_size", str(_as_float(model_cfg.get("attack_pgd_step_size", 0.5), name="model.attack_pgd_step_size"))
+        ]
         args += ["--tarmac_comm_passes", str(_as_int(model_cfg.get("comm_passes", 2), name="model.comm_passes"))]
         args += ["--tarmac_attn_dim", str(_as_int(model_cfg.get("attn_dim", 16), name="model.attn_dim"))]
         args += ["--tarmac_comm_dropout", str(_as_float(model_cfg.get("comm_dropout", 0.0), name="model.comm_dropout"))]

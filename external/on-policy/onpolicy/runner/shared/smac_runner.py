@@ -157,9 +157,9 @@ class SMACRunner(Runner):
             if self._vita_joint_attack_protocol in {
                 SHARED_ATTACK_PROTOCOL_V1,
                 SHARED_ATTACK_PROTOCOL_V2,
-            } and self.algorithm_name != "rvita":
+            } and self.algorithm_name not in {"rvita", "rtarmac"}:
                 raise NotImplementedError(
-                    "shared attack protocols are currently implemented for VITA only."
+                    "shared attack protocols require a neighbor-communication policy."
                 )
             requested_reputation_mode = str(
                 getattr(self.all_args, "vita_sender_reputation_mode", "legacy")
@@ -1623,6 +1623,12 @@ class SMACRunner(Runner):
                     axis=-1,
                 ).astype(np.float32)
             if self.algorithm_name == "rtarmac":
+                step_context_kwargs["neighbor_node_attack_direction"] = neighbor_node_attack_direction.reshape(
+                    -1, neighbor_node_attack_direction.shape[2], neighbor_node_attack_direction.shape[3]
+                )
+                step_context_kwargs["neighbor_sender_ids"] = neighbor_idx.reshape(
+                    -1, neighbor_idx.shape[2]
+                )
                 step_context_kwargs["neighbor_rnn_states"] = neighbor_rnn_states.reshape(
                     -1,
                     neighbor_rnn_states.shape[2],
@@ -2181,6 +2187,12 @@ class SMACRunner(Runner):
                         for key, value in online_context.items():
                             step_context_kwargs[key] = value.reshape(-1, value.shape[2], value.shape[3])
                         if self.algorithm_name == "rtarmac":
+                            step_context_kwargs["neighbor_node_attack_direction"] = neighbor_node_attack_direction.reshape(
+                                -1, neighbor_node_attack_direction.shape[2], neighbor_node_attack_direction.shape[3]
+                            )
+                            step_context_kwargs["neighbor_sender_ids"] = neighbor_idx.reshape(
+                                -1, neighbor_idx.shape[2]
+                            )
                             step_context_kwargs["neighbor_rnn_states"] = neighbor_rnn_states.reshape(
                                 -1,
                                 neighbor_rnn_states.shape[2],
@@ -2220,7 +2232,7 @@ class SMACRunner(Runner):
                                                 np.concatenate(eval_masks),
                                                 np.concatenate(eval_available_actions),
                                                 deterministic=True)
-                if self.algorithm_name == "rvita":
+                if self._uses_neighbor_comm():
                     attack_debug = getattr(
                         self.trainer.policy, "last_attack_debug", {}
                     )

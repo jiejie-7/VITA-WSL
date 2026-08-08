@@ -102,9 +102,10 @@ def apply_norm_preserving_attack(
         return messages, torch.zeros_like(messages)
 
     norm = messages.norm(p=2, dim=-1, keepdim=True)
-    attacked_norm = norm[clean_mask > 0.5]
-    if bool((attacked_norm <= 1e-6).any()):
-        raise ValueError("cannot norm-preserve a nonzero attack on a zero message")
+    # The only norm-preserving transform of a zero vector is itself. This occurs
+    # for recurrent communication states on the first environment step.
+    effective_mask = clean_mask * (norm > 1e-6).to(clean_mask.dtype)
+    attacked_norm = norm[effective_mask > 0.5]
     if bool((distance > 2.0 * attacked_norm + 1e-6).any()):
         raise ValueError("epsilon exceeds the message sphere chord diameter")
 
@@ -133,5 +134,5 @@ def apply_norm_preserving_attack(
     rotated = norm * (
         torch.cos(angle) * unit_message + torch.sin(angle) * tangent
     )
-    attacked = rotated * clean_mask + messages * (1.0 - clean_mask)
+    attacked = rotated * effective_mask + messages * (1.0 - effective_mask)
     return attacked, attacked - messages

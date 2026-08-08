@@ -89,6 +89,15 @@ class SharedMessageAttackProtocolTest(unittest.TestCase):
             rtol=1e-5,
         )
 
+    def test_v2_zero_message_attack_is_a_norm_preserving_noop(self) -> None:
+        messages = torch.zeros(2, 3, 8)
+        mask = torch.ones(2, 3, 1)
+        attacked, delta = apply_norm_preserving_attack(
+            messages, mask, torch.randn_like(messages), 0.2
+        )
+        torch.testing.assert_close(attacked, messages)
+        torch.testing.assert_close(delta, torch.zeros_like(messages))
+
     def test_v2_node_and_edge_models_use_identical_operator(self) -> None:
         messages = torch.randn(4, 3, 8) + 2.0
         mask = torch.ones(4, 3, 1)
