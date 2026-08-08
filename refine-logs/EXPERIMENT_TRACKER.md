@@ -86,7 +86,7 @@ R016 使用同一冻结 VITA checkpoint，评估 seed `1001/1002/1003`，每个 
 
 | Run | 方法 | Train seeds | 状态 | 依赖 |
 |---|---|---|---|---|
-| M1 | VITA Full | 1,2,3 | TODO | READY；下一步启动 seed1 |
+| M1 | VITA Full | 1,2,3 | RUNNING | seed1；启动提交 `177c4ad`；`runs/MMM2/joint_node_link/VITA_recovery_v3_shared_operator_v2/vita_mmm2_joint_node_link_recovery_v3_shared_operator_v2_seed1` |
 | M2 | TarMAC | 1,2,3 | TODO | READY；VITA seed1 后启动 |
 | M3 | MAPPO/no communication | 1,2,3 | TODO | 统一训练预算 |
 | M4 | CommFormer | 1,2,3 | BLOCKED | 统一 local graph 与攻击 hook |
@@ -162,6 +162,6 @@ R016 使用同一冻结 VITA checkpoint，评估 seed `1001/1002/1003`，每个 
 
 ## 9. 当前下一步
 
-1. 启动 VITA Full shared-v2 seed1，完整运行10M。
-2. VITA seed1 完成后启动 TarMAC shared-v2 seed1。
-3. 不再并行修改方法结构。
+1. VITA Full shared-v2 seed1 正在运行，目标10M。
+2. 只监控日志增长、有限性、FPS和评估曲线，不中断或并发启动其他10M训练。
+3. VITA seed1 完成后启动 TarMAC shared-v2 seed1。
