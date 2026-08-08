@@ -128,6 +128,11 @@ class OnlineAgentAttributionTests(unittest.TestCase):
         new_agent = self._agent(enable=True)
         new_agent.load_state_dict(old_agent.state_dict())
 
+    def test_online_checkpoint_loads_when_predictor_is_disabled(self) -> None:
+        online_agent = self._agent(enable=True)
+        disabled_agent = self._agent(enable=False)
+        disabled_agent.load_state_dict(online_agent.state_dict())
+
     def test_full_act_uses_online_state_without_supervised_source_inputs(self) -> None:
         torch.manual_seed(11)
         agent = self._agent()
@@ -201,8 +206,8 @@ class OnlineAgentAttributionTests(unittest.TestCase):
         ):
             self.assertEqual(output[key].numel(), 1)
             self.assertTrue(torch.isfinite(output[key]))
-            self.assertGreaterEqual(float(output[key]), -1.0)
-            self.assertLessEqual(float(output[key]), 1.0)
+            self.assertGreaterEqual(float(output[key].detach()), -1.0)
+            self.assertLessEqual(float(output[key].detach()), 1.0)
 
     def test_online_step_has_no_attack_label_arguments(self) -> None:
         parameters = inspect.signature(

@@ -297,6 +297,7 @@ class R_VITA:
             "clean_keep_ratio": 0.0,
             "clean_message_keep_ratio": 0.0,
             "online_availability_mean": 0.0,
+            "online_self_attention_mean": 0.0,
             "online_clean_message_availability": 0.0,
             "online_attacked_node_availability": 0.0,
             "online_recoverable_link_availability": 0.0,
@@ -432,6 +433,7 @@ class R_VITA:
                 train_info["clean_keep_ratio"] += float(debug.get("clean_keep_ratio", 0.0))
                 train_info["clean_message_keep_ratio"] += float(debug.get("clean_message_keep_ratio", 0.0))
                 train_info["online_availability_mean"] += float(debug.get("online_availability_mean", 0.0))
+                train_info["online_self_attention_mean"] += float(debug.get("online_self_attention_mean", 0.0))
                 train_info["online_clean_message_availability"] += float(debug.get("online_clean_message_availability", 0.0))
                 train_info["online_attacked_node_availability"] += float(debug.get("online_attacked_node_availability", 0.0))
                 train_info["online_recoverable_link_availability"] += float(debug.get("online_recoverable_link_availability", 0.0))

@@ -484,12 +484,21 @@ def get_config():
                         help="Quality threshold used only to split good/bad recovery diagnostics.")
     parser.add_argument("--vita_enable_online_spatiotemporal_attribution", action="store_true", default=False,
                         help="Use frozen residual evidence and delayed cross-receiver summaries for routing.")
+    parser.add_argument("--vita_online_routing_mode", type=str, default="joint",
+                        choices=["probe_only", "attention_only", "recovery_only", "joint"],
+                        help="Select which online attribution effects may alter communication.")
     parser.add_argument("--vita_freeze_message_representation", action="store_true", default=False,
                         help="Freeze actor and communication encoders during warm-start fine-tuning.")
     parser.add_argument("--vita_clean_predictor_checkpoint", type=str, default="",
                         help="Frozen clean-message predictor checkpoint used by online attribution.")
     parser.add_argument("--vita_online_residual_threshold", type=float, default=0.08221648901700976,
                         help="Residual threshold calibrated by the F3c offline diagnostic.")
+    parser.add_argument("--vita_online_residual_temperature", type=float, default=0.01,
+                        help="Temperature for differentiable residual evidence used by routing.")
+    parser.add_argument("--vita_enable_online_abstention_attention", action="store_true", default=False,
+                        help="Add a self token so online routing can abstain from all messages.")
+    parser.add_argument("--vita_online_self_logit_init", type=float, default=-2.0,
+                        help="Initial self-token attention logit.")
     parser.add_argument("--vita_online_link_attack_prob", type=float, default=0.1,
                         help="Transient link prior used by online Bayesian attribution.")
     parser.add_argument("--vita_online_false_positive_rate", type=float, default=0.01,

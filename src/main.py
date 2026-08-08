@@ -23,6 +23,7 @@ def _apply_runtime_overrides(
     attack_epsilon: float | None = None,
     attack_pgd_steps: int | None = None,
     attack_pgd_step_size: float | None = None,
+    online_routing_mode: str | None = None,
 ) -> dict:
     effective_cfg = copy.deepcopy(cfg)
     if seed is not None:
@@ -34,10 +35,14 @@ def _apply_runtime_overrides(
     if updates is not None:
         effective_cfg.setdefault("train", {})["updates"] = int(updates)
     if disable_online_attribution:
-        effective_cfg.setdefault("model", {})["enable_online_spatiotemporal_attribution"] = False
+        model_cfg = effective_cfg.setdefault("model", {})
+        model_cfg["enable_online_spatiotemporal_attribution"] = False
+        model_cfg["enable_online_abstention_attention"] = False
     if freeze_message_representation:
         effective_cfg.setdefault("model", {})["freeze_message_representation"] = True
     model_cfg = effective_cfg.setdefault("model", {})
+    if online_routing_mode is not None:
+        model_cfg["online_routing_mode"] = str(online_routing_mode)
     if attack_operator is not None:
         model_cfg["shared_attack_operator"] = str(attack_operator)
     if attack_epsilon is not None:
@@ -105,6 +110,12 @@ def main() -> None:
     parser.add_argument("--attack-pgd-steps", type=int, default=None)
     parser.add_argument("--attack-pgd-step-size", type=float, default=None)
     parser.add_argument(
+        "--online-routing-mode",
+        choices=["probe_only", "attention_only", "recovery_only", "joint"],
+        default=None,
+        help="Restrict online attribution to a diagnostic communication path.",
+    )
+    parser.add_argument(
         "--recovery-mode",
         choices=[
             "off", "reopen_only", "context", "consensus", "learned", "oracle",
@@ -130,6 +141,7 @@ def main() -> None:
         attack_epsilon=args.attack_epsilon,
         attack_pgd_steps=args.attack_pgd_steps,
         attack_pgd_step_size=args.attack_pgd_step_size,
+        online_routing_mode=args.online_routing_mode,
     )
     seed = int(cfg.get("seed", 42))
     set_seed(seed)

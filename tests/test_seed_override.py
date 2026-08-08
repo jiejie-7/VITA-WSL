@@ -111,6 +111,7 @@ class SeedOverrideTest(unittest.TestCase):
             "vita_mmm2_spatiotemporal_value_routing_warmstart_smoke100k_comm9_n5.yaml"
         )
         source = load_config(config_path)
+        source["model"]["enable_online_abstention_attention"] = True
 
         online = _apply_runtime_overrides(
             source,
@@ -133,6 +134,12 @@ class SeedOverrideTest(unittest.TestCase):
         )
         self.assertFalse(
             control["model"]["enable_online_spatiotemporal_attribution"]
+        )
+        self.assertTrue(
+            online["model"]["enable_online_abstention_attention"]
+        )
+        self.assertFalse(
+            control["model"]["enable_online_abstention_attention"]
         )
         control_args = build_onpolicy_smac_args(control, config_path=config_path)
         self.assertIn("--vita_freeze_message_representation", control_args)

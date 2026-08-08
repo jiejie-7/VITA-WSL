@@ -1380,6 +1380,7 @@ class SMACRunner(Runner):
                         "clean_message_keep_ratio",
                         "attacked_node_message_leakage_ratio",
                         "online_availability_mean",
+                        "online_self_attention_mean",
                         "online_clean_message_availability",
                         "online_attacked_node_availability",
                         "online_recoverable_link_availability",

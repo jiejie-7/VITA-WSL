@@ -418,8 +418,20 @@ class R_VITAPolicy:
                     False,
                 )
             ),
+            online_routing_mode=str(
+                getattr(args, "vita_online_routing_mode", "joint")
+            ),
             online_residual_threshold=float(
                 getattr(args, "vita_online_residual_threshold", 0.08221648901700976)
+            ),
+            online_residual_temperature=float(
+                getattr(args, "vita_online_residual_temperature", 0.01)
+            ),
+            enable_online_abstention_attention=bool(
+                getattr(args, "vita_enable_online_abstention_attention", False)
+            ),
+            online_self_logit_init=float(
+                getattr(args, "vita_online_self_logit_init", -2.0)
             ),
             online_link_attack_prob=float(
                 getattr(args, "vita_online_link_attack_prob", 0.1)
@@ -957,6 +969,7 @@ class R_VITAPolicy:
                 "clean_message_keep_ratio": float(eval_out["clean_message_keep_ratio"].item()),
                 "attacked_node_message_leakage_ratio": float(eval_out["attacked_node_message_leakage_ratio"].item()),
                 "online_availability_mean": float(eval_out["online_availability_mean"].item()),
+                "online_self_attention_mean": float(eval_out["online_self_attention_mean"].item()),
                 "online_clean_message_availability": float(eval_out["online_clean_message_availability"].item()),
                 "online_attacked_node_availability": float(eval_out["online_attacked_node_availability"].item()),
                 "online_recoverable_link_availability": float(eval_out["online_recoverable_link_availability"].item()),
@@ -1084,6 +1097,7 @@ class R_VITAPolicy:
         clean_keep_ratio_list = []
         clean_message_keep_ratio_list = []
         online_availability_mean_list = []
+        online_self_attention_mean_list = []
         online_clean_message_availability_list = []
         online_attacked_node_availability_list = []
         online_recoverable_link_availability_list = []
@@ -1205,6 +1219,7 @@ class R_VITAPolicy:
             clean_keep_ratio_list.append(_scalar_metric(eval_out["clean_keep_ratio"], device=self.device))
             clean_message_keep_ratio_list.append(_scalar_metric(eval_out["clean_message_keep_ratio"], device=self.device))
             online_availability_mean_list.append(_scalar_metric(eval_out["online_availability_mean"], device=self.device))
+            online_self_attention_mean_list.append(_scalar_metric(eval_out["online_self_attention_mean"], device=self.device))
             online_clean_message_availability_list.append(_scalar_metric(eval_out["online_clean_message_availability"], device=self.device))
             online_attacked_node_availability_list.append(_scalar_metric(eval_out["online_attacked_node_availability"], device=self.device))
             online_recoverable_link_availability_list.append(_scalar_metric(eval_out["online_recoverable_link_availability"], device=self.device))
@@ -1300,6 +1315,7 @@ class R_VITAPolicy:
         clean_keep_ratio = torch.stack(clean_keep_ratio_list, dim=0).mean() if clean_keep_ratio_list else torch.zeros((), device=self.device)
         clean_message_keep_ratio = torch.stack(clean_message_keep_ratio_list, dim=0).mean() if clean_message_keep_ratio_list else torch.zeros((), device=self.device)
         online_availability_mean = torch.stack(online_availability_mean_list, dim=0).mean() if online_availability_mean_list else torch.zeros((), device=self.device)
+        online_self_attention_mean = torch.stack(online_self_attention_mean_list, dim=0).mean() if online_self_attention_mean_list else torch.zeros((), device=self.device)
         online_clean_message_availability = torch.stack(online_clean_message_availability_list, dim=0).mean() if online_clean_message_availability_list else torch.zeros((), device=self.device)
         online_attacked_node_availability = torch.stack(online_attacked_node_availability_list, dim=0).mean() if online_attacked_node_availability_list else torch.zeros((), device=self.device)
         online_recoverable_link_availability = torch.stack(online_recoverable_link_availability_list, dim=0).mean() if online_recoverable_link_availability_list else torch.zeros((), device=self.device)
@@ -1389,6 +1405,7 @@ class R_VITAPolicy:
             "dynamic_k_mean": float(dynamic_k_mean.item()),
             "dynamic_budget_mean": float(dynamic_budget_mean.item()),
             "online_availability_mean": float(online_availability_mean.item()),
+            "online_self_attention_mean": float(online_self_attention_mean.item()),
             "online_clean_message_availability": float(online_clean_message_availability.item()),
             "online_attacked_node_availability": float(online_attacked_node_availability.item()),
             "online_recoverable_link_availability": float(online_recoverable_link_availability.item()),

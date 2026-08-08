@@ -131,7 +131,11 @@ class VITAAgentConfig:
     message_recovery_good_quality_threshold: float = 0.8
     enable_sampled_message_value_debug: bool = False
     enable_online_spatiotemporal_attribution: bool = False
+    online_routing_mode: str = "joint"
     online_residual_threshold: float = 0.08221648901700976
+    online_residual_temperature: float = 0.01
+    enable_online_abstention_attention: bool = False
+    online_self_logit_init: float = -2.0
     online_link_attack_prob: float = 0.1
     online_false_positive_rate: float = 0.01
     online_min_total_availability: float = 1e-4
@@ -181,8 +185,26 @@ class VITAAgent(torch.nn.Module):
                 "Online spatiotemporal attribution requires bypass_vib so the "
                 "predictor sees the trained 128-dimensional message space."
             )
+        if (
+            cfg.enable_online_abstention_attention
+            and not cfg.enable_online_spatiotemporal_attribution
+        ):
+            raise ValueError("Online abstention attention requires online attribution")
+        self.online_routing_mode = str(cfg.online_routing_mode).strip().lower()
+        if self.online_routing_mode not in {
+            "probe_only",
+            "attention_only",
+            "recovery_only",
+            "joint",
+        }:
+            raise ValueError(
+                "online_routing_mode must be one of probe_only, attention_only, "
+                "recovery_only, or joint"
+            )
         if float(cfg.online_residual_threshold) < 0.0:
             raise ValueError("online_residual_threshold must be non-negative")
+        if float(cfg.online_residual_temperature) <= 0.0:
+            raise ValueError("online_residual_temperature must be positive")
         self.actor_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
         self.critic_encoder = FeatureEncoder(cfg.state_dim, cfg.hidden_dim)
         self.comm_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
@@ -276,6 +298,14 @@ class VITAAgent(torch.nn.Module):
         else:
             self.clean_message_predictor = None
             self.online_spatiotemporal_attribution = None
+        if cfg.enable_online_abstention_attention:
+            self.online_self_logit_head = torch.nn.Linear(cfg.hidden_dim, 1)
+            torch.nn.init.zeros_(self.online_self_logit_head.weight)
+            torch.nn.init.constant_(
+                self.online_self_logit_head.bias, float(cfg.online_self_logit_init)
+            )
+        else:
+            self.online_self_logit_head = None
         self.residual = GatedResidualBlock(cfg.hidden_dim)
         self.neighbor_norm = torch.nn.LayerNorm(cfg.hidden_dim)
         self.comm_dropout = torch.nn.Dropout(cfg.comm_dropout)
@@ -319,6 +349,27 @@ class VITAAgent(torch.nn.Module):
         has_clean_predictor = any(
             key.startswith("clean_message_predictor.") for key in state_dict
         )
+        has_online_self_head = any(
+            key.startswith("online_self_logit_head.") for key in state_dict
+        )
+        if (
+            not self.cfg.enable_online_spatiotemporal_attribution
+            and has_clean_predictor
+        ):
+            state_dict = state_dict.copy()
+            for key in tuple(state_dict):
+                if key.startswith("clean_message_predictor."):
+                    del state_dict[key]
+            has_clean_predictor = False
+        if (
+            not self.cfg.enable_online_abstention_attention
+            and has_online_self_head
+        ):
+            state_dict = state_dict.copy()
+            for key in tuple(state_dict):
+                if key.startswith("online_self_logit_head."):
+                    del state_dict[key]
+            has_online_self_head = False
         if (
             (not has_trust)
             or (not has_utility_head)
@@ -337,6 +388,10 @@ class VITAAgent(torch.nn.Module):
             or (
                 self.cfg.enable_online_spatiotemporal_attribution
                 and not has_clean_predictor
+            )
+            or (
+                self.cfg.enable_online_abstention_attention
+                and not has_online_self_head
             )
         ):
             return super().load_state_dict(state_dict, strict=False)
@@ -1209,25 +1264,25 @@ class VITAAgent(torch.nn.Module):
             or self.online_spatiotemporal_attribution is None
         ):
             raise RuntimeError("Online spatiotemporal attribution is disabled")
-        # The frozen estimator is stateful context, not an RL optimization
-        # target. Detaching it prevents the actor from gaming anomaly evidence.
-        with torch.no_grad():
-            predictor_out = self.clean_message_predictor.adaptive_step(
-                received_messages.detach(),
-                receiver_context.detach(),
-                received_mask.detach(),
-                predictor_hidden_state.detach(),
-                predictor_last_message.detach(),
-                predictor_history_available.detach(),
-                residual_threshold=float(self.cfg.online_residual_threshold),
-            )
-            attribution_out = self.online_spatiotemporal_attribution(
-                node_attack_prior.detach(),
-                predictor_out["anomaly_evidence"],
-                predictor_out["prediction_available_mask"],
-                summary_evidence.detach(),
-                summary_confidence.detach(),
-            )
+        # Predictor parameters and temporal context stay frozen, while the
+        # continuous residual remains differentiable with respect to the message.
+        predictor_out = self.clean_message_predictor.adaptive_step(
+            received_messages,
+            receiver_context.detach(),
+            received_mask.detach(),
+            predictor_hidden_state.detach(),
+            predictor_last_message.detach(),
+            predictor_history_available.detach(),
+            residual_threshold=float(self.cfg.online_residual_threshold),
+            residual_temperature=float(self.cfg.online_residual_temperature),
+        )
+        attribution_out = self.online_spatiotemporal_attribution(
+            node_attack_prior.detach(),
+            predictor_out["soft_anomaly_evidence"],
+            predictor_out["prediction_available_mask"],
+            summary_evidence.detach(),
+            summary_confidence.detach(),
+        )
         return {
             **predictor_out,
             **attribution_out,
@@ -1429,6 +1484,7 @@ class VITAAgent(torch.nn.Module):
                 "recovery_active_ratio": zero,
                 "recovered_drop_ratio": zero,
                 "attention_entropy": zero,
+                "online_self_attention_mean": zero,
                 "edge_reliability": edge_zeros,
                 "edge_allocation": edge_zeros,
                 "edge_utility": edge_zeros,
@@ -1609,7 +1665,20 @@ class VITAAgent(torch.nn.Module):
             attacked_recv_mask,
         )
         final_edge_attack_prob = torch.sigmoid(malicious_logits).clamp(0.0, 1.0)
+        online_node_attack_prob = None
+        online_edge_attack_prob = None
         if online_out is not None:
+            online_node_attack_prob = online_out["node_posterior"]
+            online_edge_attack_prob = online_out["edge_posterior"]
+        use_online_recovery = (
+            online_out is not None
+            and self.online_routing_mode in {"recovery_only", "joint"}
+        )
+        use_online_attention = (
+            online_out is not None
+            and self.online_routing_mode in {"attention_only", "joint"}
+        )
+        if online_out is not None and self.online_routing_mode == "joint":
             node_attack_posterior = online_out["node_posterior"]
             final_edge_attack_prob = online_out["edge_posterior"]
             node_keep = (1.0 - node_attack_posterior).clamp(0.0, 1.0)
@@ -1617,11 +1686,21 @@ class VITAAgent(torch.nn.Module):
             reliability = (node_keep * edge_keep).clamp(0.0, 1.0)
             malicious_prob = final_edge_attack_prob
             reputation_prior = node_attack_prior
+        recovery_node_attack_prob = (
+            online_node_attack_prob
+            if use_online_recovery
+            else node_attack_posterior
+        )
+        recovery_edge_attack_prob = (
+            online_edge_attack_prob
+            if use_online_recovery
+            else final_edge_attack_prob
+        )
         recovery_out = self.message_recovery(
             recv_messages,
             trust_context,
-            node_attack_posterior,
-            final_edge_attack_prob,
+            recovery_node_attack_prob,
+            recovery_edge_attack_prob,
             sender_mask,
             attacked_recv_mask,
             trust_strength=float(self.trust_strength),
@@ -1637,12 +1716,13 @@ class VITAAgent(torch.nn.Module):
             online_source_out = self.source_conditioned_online_messages(
                 recv_messages,
                 recovery_out["repaired_messages"],
-                node_attack_posterior,
-                final_edge_attack_prob,
+                online_node_attack_prob,
+                online_edge_attack_prob,
                 recovery_out["repair_confidence"],
                 sender_mask,
                 attacked_recv_mask,
             )
+        if online_source_out is not None and self.online_routing_mode == "joint":
             recv_messages = online_source_out["message"]
             communication_mask = sender_mask
             reliability = online_source_out["availability"]
@@ -1651,6 +1731,11 @@ class VITAAgent(torch.nn.Module):
                 1.0
                 - online_source_out["effective_edge_attack_prob"]
             ).clamp(0.0, 1.0)
+        elif online_source_out is not None and self.online_routing_mode == "recovery_only":
+            recv_messages = online_source_out["message"]
+            communication_mask = recovery_out["candidate_mask"]
+            edge_keep = recovery_out["edge_usability"]
+            reliability = (node_keep * edge_keep).clamp(1e-6, 1.0)
         elif bool(getattr(self.cfg, "enable_message_recovery", False)):
             recv_messages = recovery_out["candidate_messages"]
             edge_keep = recovery_out["edge_usability"]
@@ -1693,7 +1778,7 @@ class VITAAgent(torch.nn.Module):
                 dtype=self_feat.dtype,
             )
 
-        use_online_routing = online_source_out is not None
+        use_online_routing = use_online_attention
         use_receiver_threshold = (
             (not use_online_routing)
             and bool(self.cfg.enable_trust)
@@ -1857,6 +1942,9 @@ class VITAAgent(torch.nn.Module):
                     avail_actions,
                 )
 
+        self_token_logit = None
+        if use_online_routing and self.online_self_logit_head is not None:
+            self_token_logit = self.online_self_logit_head(trust_context)
         comm_feat, attention_debug = self.vib_gat.aggregate_messages(
             trust_context,
             recv_messages,
@@ -1864,9 +1952,10 @@ class VITAAgent(torch.nn.Module):
             aggregate_mask,
             recv_features=recv_feat,
             valid_mask=communication_mask,
+            self_token_logit=self_token_logit,
             return_debug=True,
         )
-        if use_online_routing:
+        if use_online_routing and self_token_logit is None:
             has_usable_message = (
                 allocation_scores.sum(dim=1)
                 > float(self.cfg.online_min_total_availability)
@@ -1874,6 +1963,9 @@ class VITAAgent(torch.nn.Module):
             comm_feat = comm_feat * has_usable_message
         comm_feat = self.comm_dropout(comm_feat)
         attention_entropy = attention_debug["attention_entropy_per_receiver"].mean()
+        online_self_attention_mean = attention_debug[
+            "self_attention_weight"
+        ].mean()
         fixed_route_received_comm_feat = comm_feat
         recovery_content_attention_l1_per_receiver = torch.zeros(
             self_feat.size(0), 1, device=self_feat.device, dtype=self_feat.dtype
@@ -1887,6 +1979,7 @@ class VITAAgent(torch.nn.Module):
                     aggregate_mask,
                     recv_features=attacked_received_feat,
                     valid_mask=communication_mask,
+                    self_token_logit=self_token_logit,
                     return_debug=True,
                 )
             )
@@ -2354,6 +2447,7 @@ class VITAAgent(torch.nn.Module):
             "recovery_active_ratio": recovery_out["recovery_active_ratio"],
             "recovered_drop_ratio": recovery_out["recovered_drop_ratio"],
             "attention_entropy": attention_entropy,
+            "online_self_attention_mean": online_self_attention_mean,
             "edge_reliability": effective_reliability,
             "edge_allocation": aggregate_mask,
             "edge_utility": utility_score,

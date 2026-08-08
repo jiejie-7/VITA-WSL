@@ -127,6 +127,7 @@ class VIBGATLayer(nn.Module):
         comm_mask: torch.Tensor,
         recv_features: torch.Tensor | None = None,
         valid_mask: torch.Tensor | None = None,
+        self_token_logit: torch.Tensor | None = None,
         return_debug: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, dict[str, torch.Tensor]]:
         if recv_features is None:
@@ -161,10 +162,20 @@ class VIBGATLayer(nn.Module):
             ).clamp(0.0, 1.0)
 
         attn_logits = attn_logits.masked_fill(neighbor_mask < 1e-6, -1e9)
-        attn_weights = torch.softmax(attn_logits, dim=-1)
-        attn_weights = attn_weights * neighbor_mask
-        norm = attn_weights.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-        attn_weights = (attn_weights / norm).unsqueeze(-2)
+        if self_token_logit is None:
+            attn_weights = torch.softmax(attn_logits, dim=-1)
+            attn_weights = attn_weights * neighbor_mask
+            norm = attn_weights.sum(dim=-1, keepdim=True).clamp_min(1e-6)
+            attn_weights = attn_weights / norm
+            self_attention_weight = torch.zeros_like(norm)
+        else:
+            if self_token_logit.shape != (self_feat.size(0), 1):
+                raise ValueError("self_token_logit must have shape [batch, 1]")
+            joint_logits = torch.cat((self_token_logit, attn_logits), dim=-1)
+            joint_weights = torch.softmax(joint_logits, dim=-1)
+            self_attention_weight = joint_weights[:, :1]
+            attn_weights = joint_weights[:, 1:] * neighbor_mask
+        attn_weights = attn_weights.unsqueeze(-2)
         edge_attention_weight = attn_weights.squeeze(-2).unsqueeze(-1)
         value_gate = torch.nan_to_num(
             comm_mask, nan=0.0, posinf=1.0, neginf=0.0
@@ -180,9 +191,15 @@ class VIBGATLayer(nn.Module):
                 edge_attention_weight.squeeze(-1)
                 * torch.log(edge_attention_weight.squeeze(-1).clamp_min(1e-8))
             ).sum(dim=-1, keepdim=True)
+            if self_token_logit is not None:
+                attention_entropy = attention_entropy - (
+                    self_attention_weight
+                    * torch.log(self_attention_weight.clamp_min(1e-8))
+                )
             return comm_feat, {
                 "edge_attention_weight": edge_attention_weight,
                 "edge_value_contribution": edge_value_contribution,
+                "self_attention_weight": self_attention_weight,
                 "attention_entropy_per_receiver": attention_entropy,
             }
         return comm_feat

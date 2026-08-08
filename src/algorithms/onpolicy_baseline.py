@@ -307,10 +307,15 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_message_recovery_good_quality_threshold", str(_as_float(model_cfg.get("message_recovery_good_quality_threshold", 0.8), name="model.message_recovery_good_quality_threshold"))]
         if bool(model_cfg.get("enable_online_spatiotemporal_attribution", False)):
             _flag_store_true(args, "vita_enable_online_spatiotemporal_attribution", True)
+        args += ["--vita_online_routing_mode", str(model_cfg.get("online_routing_mode", "joint"))]
+        if bool(model_cfg.get("enable_online_abstention_attention", False)):
+            _flag_store_true(args, "vita_enable_online_abstention_attention", True)
         if bool(model_cfg.get("freeze_message_representation", False)):
             _flag_store_true(args, "vita_freeze_message_representation", True)
         args += ["--vita_clean_predictor_checkpoint", str(model_cfg.get("clean_predictor_checkpoint", ""))]
         args += ["--vita_online_residual_threshold", str(_as_float(model_cfg.get("online_residual_threshold", 0.08221648901700976), name="model.online_residual_threshold"))]
+        args += ["--vita_online_residual_temperature", str(_as_float(model_cfg.get("online_residual_temperature", 0.01), name="model.online_residual_temperature"))]
+        args += ["--vita_online_self_logit_init", str(_as_float(model_cfg.get("online_self_logit_init", -2.0), name="model.online_self_logit_init"))]
         args += ["--vita_online_link_attack_prob", str(_as_float(model_cfg.get("online_link_attack_prob", 0.1), name="model.online_link_attack_prob"))]
         args += ["--vita_online_false_positive_rate", str(_as_float(model_cfg.get("online_false_positive_rate", 0.01), name="model.online_false_positive_rate"))]
         args += ["--vita_online_min_total_availability", str(_as_float(model_cfg.get("online_min_total_availability", 1e-4), name="model.online_min_total_availability"))]
@@ -604,10 +609,15 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_message_recovery_good_quality_threshold", str(_as_float(model_cfg.get("message_recovery_good_quality_threshold", 0.8), name="model.message_recovery_good_quality_threshold"))]
         if bool(model_cfg.get("enable_online_spatiotemporal_attribution", False)):
             _flag_store_true(args, "vita_enable_online_spatiotemporal_attribution", True)
+        args += ["--vita_online_routing_mode", str(model_cfg.get("online_routing_mode", "joint"))]
+        if bool(model_cfg.get("enable_online_abstention_attention", False)):
+            _flag_store_true(args, "vita_enable_online_abstention_attention", True)
         if bool(model_cfg.get("freeze_message_representation", False)):
             _flag_store_true(args, "vita_freeze_message_representation", True)
         args += ["--vita_clean_predictor_checkpoint", str(model_cfg.get("clean_predictor_checkpoint", ""))]
         args += ["--vita_online_residual_threshold", str(_as_float(model_cfg.get("online_residual_threshold", 0.08221648901700976), name="model.online_residual_threshold"))]
+        args += ["--vita_online_residual_temperature", str(_as_float(model_cfg.get("online_residual_temperature", 0.01), name="model.online_residual_temperature"))]
+        args += ["--vita_online_self_logit_init", str(_as_float(model_cfg.get("online_self_logit_init", -2.0), name="model.online_self_logit_init"))]
         args += ["--vita_online_link_attack_prob", str(_as_float(model_cfg.get("online_link_attack_prob", 0.1), name="model.online_link_attack_prob"))]
         args += ["--vita_online_false_positive_rate", str(_as_float(model_cfg.get("online_false_positive_rate", 0.01), name="model.online_false_positive_rate"))]
         args += ["--vita_online_min_total_availability", str(_as_float(model_cfg.get("online_min_total_availability", 1e-4), name="model.online_min_total_availability"))]

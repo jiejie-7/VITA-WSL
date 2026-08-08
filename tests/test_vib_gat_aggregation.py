@@ -208,6 +208,55 @@ def test_decoupled_mode_requires_explicit_valid_mask():
         raise AssertionError("decoupled mode accepted a missing valid_mask")
 
 
+def test_self_token_absorbs_attention_when_all_messages_are_untrusted():
+    layer = _make_layer("legacy_coupled")
+    self_feat, messages, valid_mask = _inputs()
+
+    output, debug = layer.aggregate_messages(
+        self_feat,
+        messages,
+        torch.full_like(valid_mask, 1e-4),
+        valid_mask,
+        recv_features=messages,
+        valid_mask=valid_mask,
+        self_token_logit=torch.zeros(1, 1),
+        return_debug=True,
+    )
+
+    self_weight = debug["self_attention_weight"]
+    message_weight = debug["edge_attention_weight"].sum(dim=1)
+    assert float(self_weight.item()) > 0.99
+    torch.testing.assert_close(
+        self_weight + message_weight,
+        torch.ones_like(self_weight),
+    )
+    assert float(output.norm().item()) < 1e-3
+
+
+def test_self_token_handles_no_valid_neighbors_without_nan():
+    layer = _make_layer("legacy_coupled")
+    self_feat, messages, valid_mask = _inputs()
+    no_neighbors = torch.zeros_like(valid_mask)
+
+    output, debug = layer.aggregate_messages(
+        self_feat,
+        messages,
+        torch.ones_like(valid_mask),
+        no_neighbors,
+        recv_features=messages,
+        valid_mask=no_neighbors,
+        self_token_logit=torch.zeros(1, 1),
+        return_debug=True,
+    )
+
+    torch.testing.assert_close(output, torch.zeros_like(output))
+    torch.testing.assert_close(
+        debug["self_attention_weight"],
+        torch.ones(1, 1),
+    )
+    assert torch.isfinite(debug["attention_entropy_per_receiver"]).all()
+
+
 def load_tests(loader, tests, pattern):
     del loader, tests, pattern
     suite = unittest.TestSuite()
@@ -219,6 +268,8 @@ def load_tests(loader, tests, pattern):
         test_decoupled_zero_gates_produce_zero_communication,
         test_decoupled_gate_does_not_change_attention_gradient,
         test_attention_debug_preserves_output_and_returns_edge_diagnostics,
+        test_self_token_absorbs_attention_when_all_messages_are_untrusted,
+        test_self_token_handles_no_valid_neighbors_without_nan,
         test_decoupled_mode_requires_explicit_valid_mask,
     ):
         suite.addTest(unittest.FunctionTestCase(test_func))

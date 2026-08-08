@@ -774,3 +774,31 @@ smoke 日志：
 三组均完整运行 32 episodes 并以退出码 `0` 结束。PGD 在每个 seed 都比 Random-L2 少赢 `3/32` 局，平均胜率一致下降 `0.09375`，平均回报下降 `0.6094`。PGD 的平均局部动作 KL 从随机初始方向的 `1.64e-8` 提升到 `4.37e-6`，约放大 `267` 倍；平均目标增益为 `4.35e-6`，即时动作翻转率为 `0.0878%`。
 
 结论：R016 证明决策感知 PGD 在相同范数预算下确实比随机方向更强，并揭示 canonical Full 在白盒压力下约 `9.4` 个百分点的胜率缺口。它应作为攻击泛化和压力测试协议，不应被表述为新防御模块或防御性能提升。由于三 seed 只来自同一个冻结训练 checkpoint，该结果也不能替代正式多训练 seed 主结果。
+
+## 十八、JNL-R020：在线归因的 Attention/Recovery 因果拆分
+
+R019 显示联合在线归因与可弃权 Attention 将 PGD 动作 KL 降低约 `11` 倍，但平均胜率相对 control 下降 `5.21` 个百分点。为区分实现错误、Attention 干预和 Recovery 干预，R020 在同一个冻结 checkpoint、相同 seed、相同 5-step L2-PGD 参数下增加四种显式模式：
+
+- `probe_only`：计算并记录在线证据，但不改变 canonical Full 的风险、恢复和聚合。
+- `attention_only`：canonical Full 负责 Trust 与 Recovery，仅用在线 availability 调整可弃权 Attention。
+- `recovery_only`：在线来源风险只改变恢复内容与触发，聚合继续使用 canonical Full 路由。
+- `joint`：保持 R019 的联合在线 Recovery 与可弃权 Attention。
+
+新增 `online_routing_mode` 运行时开关；canonical Full 因在线归因默认关闭，行为不变。`probe_only` 单元测试逐张量复现 control 的通信特征和确定性动作；全量 `180` 项测试通过。三个模式的 1-episode SC2 smoke 均无 NaN、Traceback 或 checkpoint 加载错误。
+
+### 18.1 三 seed 正式结果
+
+| 模式 | 平均胜率 | 平均回报 | PGD 动作 KL | 动作翻转率 | Recovery 激活率 | 错误 Recovery 率 |
+|---|---:|---:|---:|---:|---:|---:|
+| Control | 77.08% | 19.5448 | `9.16e-6` | 0.1185% | 9.85% | 19.45% |
+| Joint | 71.88% | 19.2885 | `8.35e-7` | 0.0118% | 18.84% | 30.48% |
+| Attention-only | 76.04% | 19.4508 | `7.10e-6` | 0.0935% | 9.84% | 19.72% |
+| Recovery-only | 76.04% | 19.5504 | `1.83e-6` | 0.0500% | 30.53% | 55.09% |
+
+Attention-only 相对 control 只轻微降低动作 KL，胜率低 `1.04` 个百分点，未形成任务收益；其恢复激活和错误恢复均与 control 接近，说明 Attention 不是 R019 下降的主要来源。Recovery-only 稳定产生大量额外恢复并显著降低动作 KL，但平均回报与 control 基本相同、胜率仍低 `1.04` 个百分点，说明当前“错误恢复”标签并不等价于任务伤害，局部策略平滑也不保证更高回报。
+
+两个单支都接近 control，而 joint 明显更差，最符合证据的解释是：在线 Recovery 改写消息内容后，在线 availability 又对同一消息二次改变聚合分布，联合干预造成冻结策略未见过的输入分布偏移。该结果不是某个单支代码错误，也不支持继续调阈值。R020 后停止在线时空路由扩展，回到 canonical Full；保留 PGD 作为压力协议。
+
+正式日志：
+
+`runs/MMM2/joint_node_link/VITA_spatiotemporal_value_routing/r020_split_diagnostic/`

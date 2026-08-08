@@ -242,6 +242,7 @@ class CleanMessagePredictor(nn.Module):
         history_available: torch.Tensor,
         *,
         residual_threshold: float,
+        residual_temperature: float = 0.01,
     ) -> Dict[str, torch.Tensor]:
         """Predict one step and quarantine high-residual history updates."""
 
@@ -266,6 +267,8 @@ class CleanMessagePredictor(nn.Module):
             raise ValueError("history_available has invalid shape")
         if float(residual_threshold) < 0.0:
             raise ValueError("residual_threshold must be non-negative")
+        if float(residual_temperature) <= 0.0:
+            raise ValueError("residual_temperature must be positive")
 
         message = torch.nan_to_num(message.float())
         context = torch.nan_to_num(receiver_context.float())
@@ -311,15 +314,20 @@ class CleanMessagePredictor(nn.Module):
             (update_mask > 0.5).unsqueeze(-1), message, previous
         )
         next_available = torch.maximum(available, update_mask)
-        anomaly_evidence = (
+        hard_anomaly_evidence = (
             (residual_score > float(residual_threshold)).to(message.dtype)
             * prediction_available
         )
+        soft_anomaly_evidence = torch.sigmoid(
+            (residual_score - float(residual_threshold))
+            / float(residual_temperature)
+        ) * prediction_available
         return {
             "predicted_message": prediction,
             "prediction_available_mask": prediction_available.unsqueeze(-1),
             "residual_score": residual_score.unsqueeze(-1),
-            "anomaly_evidence": anomaly_evidence.unsqueeze(-1),
+            "anomaly_evidence": hard_anomaly_evidence.unsqueeze(-1),
+            "soft_anomaly_evidence": soft_anomaly_evidence.unsqueeze(-1),
             "history_update_mask": update_mask.unsqueeze(-1),
             "final_hidden_state": next_hidden,
             "final_last_message": next_last,
