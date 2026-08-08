@@ -1,6 +1,6 @@
 # VITA 最终实验计划
 
-**更新时间**：2026-08-08
+**更新时间**：2026-08-09
 **项目真源**：`/home/jiejie/VITA`
 **实验分支**：`vita/canonical-full-benchmark`
 **基准提交**：`33fad30`
@@ -253,6 +253,11 @@ export MKL_NUM_THREADS=1
 export PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
 ```
 
+正式训练配置：
+
+- VITA：`configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_recovery_v3_shared_operator_v2_comm9_n5.yaml`
+- TarMAC：`configs/smac/MMM2/joint_node_link/tarmac_mmm2_joint_node_link_shared_operator_v2_comm9_n5.yaml`
+
 长实验必须在 WSL tmux 中运行。统一模板：
 
 ```bash
@@ -273,8 +278,7 @@ PYTHONPATH=$(pwd) torchrun --nproc_per_node=1 --master_port=<FREE_PORT> \
 
 ## 10. 下一步
 
-1. 从 canonical Full、TarMAC 配置派生 shared_operator_v2 正式训练配置。
-2. 为 VITA/TarMAC 各做一次 100K smoke，确认训练而非仅 evaluation-only 可运行。
-3. smoke 通过后启动 MMM2 shared-v2 VITA seed1。
-4. 同协议启动 TarMAC seed1。
-5. 两者完整运行后再启动 seed2/3，不再并行开发新方法。
+1. 正式 shared_operator_v2 配置与 VITA/TarMAC 100K smoke 已完成。
+2. 启动 MMM2 shared-v2 VITA seed1。
+3. VITA seed1 完整运行后，同协议启动 TarMAC seed1。
+4. 两者完整运行后再启动 seed2/3，不再并行开发新方法。

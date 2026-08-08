@@ -26,6 +26,17 @@
 - VITA：`configs/smac/MMM2/joint_node_link/vita_mmm2_frozen_full_shared_operator_v2_eval_comm9_n5.yaml`
 - TarMAC：`configs/smac/MMM2/joint_node_link/tarmac_mmm2_frozen_shared_operator_v2_eval_comm9_n5.yaml`
 
+正式训练配置：
+
+- VITA：`configs/smac/MMM2/joint_node_link/vita_mmm2_joint_node_link_recovery_v3_shared_operator_v2_comm9_n5.yaml`
+- TarMAC：`configs/smac/MMM2/joint_node_link/tarmac_mmm2_joint_node_link_shared_operator_v2_comm9_n5.yaml`
+
+100K smoke：
+
+- VITA：约 `156 FPS`；node/drop/link-content 攻击均出现；actor/critic 梯度有限。
+- TarMAC：约 `272 FPS`；node/drop/link-content 攻击均出现；actor/critic 梯度有限。
+- 路径：`runs/MMM2/joint_node_link/shared_operator_v2_smoke/`
+
 ## 2. 已完成的 legacy 开发结果
 
 以下结果使用旧 canonical joint protocol，只用于判断方法可学习和模块是否有信号，不能与最终 shared-v2 结果合并。
@@ -75,8 +86,8 @@ R016 使用同一冻结 VITA checkpoint，评估 seed `1001/1002/1003`，每个 
 
 | Run | 方法 | Train seeds | 状态 | 依赖 |
 |---|---|---|---|---|
-| M1 | VITA Full | 1,2,3 | TODO | 正式配置与100K smoke |
-| M2 | TarMAC | 1,2,3 | TODO | 正式配置与100K smoke |
+| M1 | VITA Full | 1,2,3 | TODO | READY；下一步启动 seed1 |
+| M2 | TarMAC | 1,2,3 | TODO | READY；VITA seed1 后启动 |
 | M3 | MAPPO/no communication | 1,2,3 | TODO | 统一训练预算 |
 | M4 | CommFormer | 1,2,3 | BLOCKED | 统一 local graph 与攻击 hook |
 | M5 | T2MAC | 1,2,3 | BLOCKED | 统一 local graph 与攻击 hook |
@@ -120,7 +131,7 @@ R016 使用同一冻结 VITA checkpoint，评估 seed `1001/1002/1003`，每个 
 | Random-L2 | DONE | TODO | TODO |
 | eval-only PGD | DONE | TODO | TODO |
 | 1-episode SC2 smoke | DONE | TODO | TODO |
-| 100K training smoke | TODO | TODO | TODO |
+| 100K training smoke | DONE | TODO | TODO |
 
 任何一项未通过，该 baseline 不进入主表。
 
@@ -151,8 +162,6 @@ R016 使用同一冻结 VITA checkpoint，评估 seed `1001/1002/1003`，每个 
 
 ## 9. 当前下一步
 
-1. 新建 VITA/TarMAC MMM2 shared-v2 正式训练配置。
-2. 各跑 100K training smoke。
-3. smoke 通过后启动 VITA Full seed1。
-4. 启动 TarMAC seed1。
-5. 不再并行修改方法结构。
+1. 启动 VITA Full shared-v2 seed1，完整运行10M。
+2. VITA seed1 完成后启动 TarMAC shared-v2 seed1。
+3. 不再并行修改方法结构。
