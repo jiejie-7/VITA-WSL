@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 
 from .shared_message_attack import (
+    REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V2,
     apply_norm_bounded_attack,
@@ -115,6 +116,30 @@ class EdgeAttackModel(nn.Module):
                 perturb_delta,
                 self.shared_attack_epsilon,
             )
+        elif self.joint_attack_protocol == REALISTIC_HETEROGENEOUS_PROTOCOL_V1:
+            if perturb_delta is None:
+                if bool((perturb_mask > 0.0).any()):
+                    raise ValueError(
+                        "realistic heterogeneous edge attacks require an external random direction"
+                    )
+                perturb_delta = torch.zeros_like(sender_messages)
+            if perturb_delta.shape != sender_messages.shape:
+                raise ValueError(
+                    f"perturb_delta shape {tuple(perturb_delta.shape)} does not match messages "
+                    f"{tuple(sender_messages.shape)}"
+                )
+            direction = torch.nan_to_num(
+                perturb_delta, nan=0.0, posinf=0.0, neginf=0.0
+            )
+            direction = direction / direction.norm(
+                p=2, dim=-1, keepdim=True
+            ).clamp_min(1e-6)
+            message_norm = sender_messages.detach().norm(
+                p=2, dim=-1, keepdim=True
+            ).clamp_min(1e-3)
+            delta_msg = self.perturb_scale * message_norm * direction
+            delta_msg = delta_msg * perturb_mask
+            attacked_content = sender_messages + delta_msg
         else:
             if perturb_delta is None:
                 delta_msg = self._bounded_delta(sender_messages, self.perturb_scale)

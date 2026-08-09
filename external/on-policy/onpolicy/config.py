@@ -394,7 +394,7 @@ def get_config():
     parser.add_argument("--vita_edge_attack_relative_perturb", action="store_true", default=False,
                         help="Scale edge perturbations relative to each message L2 norm.")
     parser.add_argument("--vita_joint_attack_protocol", type=str, default="legacy",
-                        choices=["legacy", "shared_operator_v1", "shared_operator_v2"],
+                        choices=["legacy", "shared_operator_v1", "shared_operator_v2", "realistic_heterogeneous_v1"],
                         help="Joint node-link content attack protocol.")
     parser.add_argument("--vita_shared_attack_operator", type=str, default="norm_bounded_random",
                         choices=["norm_bounded_random", "decision_aware_l2_pgd"],

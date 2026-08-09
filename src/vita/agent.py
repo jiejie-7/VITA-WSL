@@ -175,9 +175,10 @@ class VITAAgent(torch.nn.Module):
         if cfg.joint_attack_protocol in {
             "shared_operator_v1",
             "shared_operator_v2",
+            "realistic_heterogeneous_v1",
         } and not cfg.bypass_vib:
             raise ValueError(
-                "shared attack protocols require bypass_vib so node and link attacks act "
+                "message-space attack protocols require bypass_vib so node and link attacks act "
                 "in the same message space."
             )
         if cfg.enable_online_spatiotemporal_attribution and not cfg.bypass_vib:

@@ -14,6 +14,7 @@ from src.vita.components.distributed_sender_summary import (
     aggregate_distributed_sender_summary,
 )
 from src.vita.components.shared_message_attack import (
+    REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V2,
     sample_unit_directions_numpy,
@@ -157,6 +158,7 @@ class SMACRunner(Runner):
             if self._vita_joint_attack_protocol in {
                 SHARED_ATTACK_PROTOCOL_V1,
                 SHARED_ATTACK_PROTOCOL_V2,
+                REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
             } and self.algorithm_name not in {"rvita", "rtarmac"}:
                 raise NotImplementedError(
                     "shared attack protocols require a neighbor-communication policy."
@@ -668,6 +670,7 @@ class SMACRunner(Runner):
             self._vita_joint_attack_protocol not in {
                 SHARED_ATTACK_PROTOCOL_V1,
                 SHARED_ATTACK_PROTOCOL_V2,
+                REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
             }
             or node_attack_senders is None
         ):
@@ -716,6 +719,7 @@ class SMACRunner(Runner):
             if self._vita_joint_attack_protocol in {
                 SHARED_ATTACK_PROTOCOL_V1,
                 SHARED_ATTACK_PROTOCOL_V2,
+                REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
             }:
                 direction = self._vita_sample_unit_attack_directions(
                     noise.shape, eval_mode=eval_mode

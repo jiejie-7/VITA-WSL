@@ -7,6 +7,7 @@ import torch
 LEGACY_ATTACK_PROTOCOL = "legacy"
 SHARED_ATTACK_PROTOCOL_V1 = "shared_operator_v1"
 SHARED_ATTACK_PROTOCOL_V2 = "shared_operator_v2"
+REALISTIC_HETEROGENEOUS_PROTOCOL_V1 = "realistic_heterogeneous_v1"
 DECISION_AWARE_L2_PGD = "decision_aware_l2_pgd"
 # Keep the historical name as an alias for checkpoint/config compatibility.
 SHARED_ATTACK_PROTOCOL = SHARED_ATTACK_PROTOCOL_V1
@@ -14,6 +15,7 @@ SUPPORTED_ATTACK_PROTOCOLS = {
     LEGACY_ATTACK_PROTOCOL,
     SHARED_ATTACK_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V2,
+    REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
 }
 SUPPORTED_SHARED_ATTACK_OPERATORS = {
     "norm_bounded_random",

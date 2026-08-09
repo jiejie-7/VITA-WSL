@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 
 from .shared_message_attack import (
+    REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V2,
     apply_norm_bounded_attack,
@@ -88,7 +89,37 @@ class NodeAttackModel(nn.Module):
         del training
         attack_mask = torch.nan_to_num(attack_mask.float(), nan=0.0, posinf=1.0, neginf=0.0).clamp(0.0, 1.0)
         attack_mask = attack_mask * sender_mask
-        if self.joint_attack_protocol in {
+        if self.joint_attack_protocol == REALISTIC_HETEROGENEOUS_PROTOCOL_V1:
+            if perturb_direction is None:
+                raise ValueError(
+                    "realistic heterogeneous node attacks require an external random direction"
+                )
+            if perturb_direction.shape != sender_feat.shape:
+                raise ValueError(
+                    f"Attack direction shape {tuple(perturb_direction.shape)} does not match "
+                    f"sender features {tuple(sender_feat.shape)}"
+                )
+            clean_direction = torch.nan_to_num(
+                perturb_direction, nan=0.0, posinf=0.0, neginf=0.0
+            )
+            permutation = clean_direction.argsort(dim=-1)
+            permuted_feat = torch.gather(sender_feat, dim=-1, index=permutation)
+            raw_delta = permuted_feat - sender_feat
+            raw_norm = raw_delta.norm(p=2, dim=-1, keepdim=True)
+            fallback = self._bounded_direction(sender_feat)
+            direction = torch.where(
+                raw_norm > 1e-6,
+                raw_delta / raw_norm.clamp_min(1e-6),
+                fallback,
+            )
+            feat_norm = sender_feat.detach().norm(
+                p=2, dim=-1, keepdim=True
+            ).clamp_min(1e-3)
+            delta_feat = (
+                self.perturb_scale * feat_norm * direction * attack_mask
+            )
+            attacked_feat = sender_feat + delta_feat
+        elif self.joint_attack_protocol in {
             SHARED_ATTACK_PROTOCOL_V1,
             SHARED_ATTACK_PROTOCOL_V2,
         }:
