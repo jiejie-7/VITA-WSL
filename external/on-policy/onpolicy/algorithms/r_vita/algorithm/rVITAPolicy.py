@@ -129,6 +129,7 @@ class R_VITAPolicy:
             max_neighbors=int(getattr(args, "vita_max_neighbors", 4)),
             comm_dropout=float(getattr(args, "vita_comm_dropout", 0.1)),
             enable_trust=not bool(getattr(args, "vita_disable_trust", False)),
+            enable_edge_trust=not bool(getattr(args, "vita_disable_edge_trust", False)),
             enable_kl=not bool(getattr(args, "vita_disable_kl", False)),
             bypass_vib=bool(getattr(args, "vita_bypass_vib", False)),
             vib_deterministic=bool(getattr(args, "vita_vib_deterministic", False)),

@@ -106,7 +106,7 @@ model:
   reputation_evidence_clip: 2.0
   reputation_brier_weight: 0.05
   enable_message_recovery: false
-  message_recovery_mode: off
+  message_recovery_mode: "off"
   message_recovery_loss_weight: 0.0
   message_recovery_confidence_weight: 0.0
   message_recovery_confidence_temperature: 0.5

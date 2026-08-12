@@ -344,6 +344,8 @@ def get_config():
                         help="If >0, override per-agent sight range for communication.")
     parser.add_argument("--vita_max_neighbors", type=int, default=4)
     parser.add_argument("--vita_disable_trust", action="store_true", default=False)
+    parser.add_argument("--vita_disable_edge_trust", action="store_true", default=False,
+                        help="Disable preliminary/final edge-risk prediction and edge-risk losses.")
     parser.add_argument("--vita_disable_kl", action="store_true", default=False)
     parser.add_argument("--vita_bypass_vib", action="store_true", default=False,
                         help="Completely bypass VIB message encoding/decoding and use hidden features as messages.")

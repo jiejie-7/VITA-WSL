@@ -222,6 +222,8 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_max_neighbors", str(_as_int(model_cfg.get("max_neighbors", 4), name="model.max_neighbors"))]
         if not bool(model_cfg.get("enable_trust", True)):
             _flag_store_true(args, "vita_disable_trust", True)
+        if not bool(model_cfg.get("enable_edge_trust", True)):
+            _flag_store_true(args, "vita_disable_edge_trust", True)
         if not bool(model_cfg.get("enable_kl", True)) or bypass_vib:
             _flag_store_true(args, "vita_disable_kl", True)
         if bypass_vib:
@@ -552,6 +554,8 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_max_neighbors", str(_as_int(model_cfg.get("max_neighbors", max(1, num_agents - 1)), name="model.max_neighbors"))]
         if not bool(model_cfg.get("enable_trust", True)):
             _flag_store_true(args, "vita_disable_trust", True)
+        if not bool(model_cfg.get("enable_edge_trust", True)):
+            _flag_store_true(args, "vita_disable_edge_trust", True)
         if not bool(model_cfg.get("enable_kl", True)) or bypass_vib:
             _flag_store_true(args, "vita_disable_kl", True)
         if bypass_vib:
