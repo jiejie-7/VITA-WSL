@@ -78,8 +78,11 @@ MMM2 标准设置：
 4. Standard joint legacy。
 5. 强度泛化：节点/链路内容强度 `0.1/0.3`。
 6. 未见方向 Random-L2，仅作为跨算子压力测试，不与主训练曲线混合。
+7. 5-step decision-aware L2 PGD，仅作为冻结 checkpoint 自适应攻击测试。
 
-PGD 保留为附录诊断，不作为主训练协议或主要贡献。当前 KL-PGD/策略损失 PGD 未稳定降低胜率，不能宣称为有效最坏情况攻击。
+canonical Full seed1 与 TarMAC seed1 的冻结 checkpoint 已完成 `3 evaluation seeds x 64 episodes` 测试：legacy 下 VITA/TarMAC 为 `77.08%/66.67%`，Random-L2 高斯方向攻击下为 `79.17%/65.63%`，PGD 下为 `75.52%/64.58%`。这说明同一训练 checkpoint 在三种测试攻击下均保持相对优势，可作为缓解攻击形状捷径质疑的初步证据。
+
+该结果只有一个训练 seed，不能替代多训练 seed；不同攻击算子的扰动标度也不能直接横向比较。PGD 仍只作为附录泛化诊断，不作为主训练协议、主要贡献或经过证明的最坏情况攻击。
 
 ## 3. 环境与地图
 
@@ -130,12 +133,12 @@ w/o Edge Trust 使用独立 `enable_edge_trust=false` 开关，确保 preliminar
 - 正式训练 seed：`1,2,3`。
 - 每个正式训练：`10M environment steps`。
 - 评估间隔：`25 updates`；每次 `32 episodes`。
-- 冻结 checkpoint 评估 seed：`1001,1002,1003`，每个 `32 episodes`。
+- 冻结 checkpoint 泛化评估 seed：`1101,1102,1103`，每个 `64 episodes`；它们只重复环境随机性，不等于三个训练 seed。
 - 不依据中期曲线删除正式 seed。
 
 执行顺序：
 
-1. 完成代码全量测试和两个新消融的 100K smoke。
+1. 代码全量测试、两个新消融的 100K smoke 和 canonical checkpoint 攻击泛化评估均已完成。
 2. 运行 w/o Sender Reputation seed1 和 w/o Edge Trust seed1。
 3. 补 VITA Full seed3 与 TarMAC seed3。
 4. 若两个新消融具有明确机制差异，再补全部核心消融 seed2/3。

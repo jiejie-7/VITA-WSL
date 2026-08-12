@@ -21,11 +21,12 @@
 | 定向单元测试 | DONE | 9 tests OK |
 | 全量单元测试 | DONE | 193 tests OK（已设置项目 PYTHONPATH） |
 | 两个新消融 100K smoke | DONE | 均完成 32 updates / 102.4K steps，无 NaN/Traceback |
+| canonical checkpoint 攻击泛化 | DONE | Legacy/Random-L2/PGD，3 个评估 seed，每组 64 episodes；18/18 正常完成 |
 
-当前未跟踪的旧诊断文件保持不动：
+当前未提交项：
 
-- `configs/smac/MMM2/joint_node_link/tarmac_mmm2_realistic_heterogeneous_v1_full10m_comm9_n5.yaml`
-- `tools/evaluate_checkpoint_attack_sweep.py`
+- 本次需提交：`tools/evaluate_checkpoint_attack_sweep.py`、`tests/test_checkpoint_attack_sweep.py` 和两份实验文档。
+- 继续保持不动：`configs/smac/MMM2/joint_node_link/tarmac_mmm2_realistic_heterogeneous_v1_full10m_comm9_n5.yaml`，它属于已退出主线的 heterogeneous-v1 诊断。
 
 ## 2. Legacy 主结果
 
@@ -67,11 +68,25 @@
 
 shared-v2 显示 VITA 后期胜率仍可较高，但 Node/Edge Trust 没有学到有效区分且全程 AUC 不优于 TarMAC；heterogeneous-v1 则任务指标明显失败。因此两者只保留为攻击泛化和失败诊断，不再作为主训练协议。
 
-PGD 结论：
+### 3.1 Canonical checkpoint 跨攻击泛化
+
+固定 VITA Full seed1 与 TarMAC seed1 的 10M checkpoint，仅改变测试攻击算子；`1101/1102/1103` 是评估环境 seed，每个运行 64 episodes。
+
+| 测试攻击 | VITA Win Rate | TarMAC Win Rate | VITA - TarMAC |
+|---|---:|---:|---:|
+| Legacy joint | 0.7708 +/- 0.0631 | 0.6667 +/- 0.0239 | +0.1042 |
+| Random-L2 Gaussian joint | 0.7917 +/- 0.0325 | 0.6563 +/- 0.0413 | +0.1354 |
+| 5-step PGD joint | 0.7552 +/- 0.0239 | 0.6458 +/- 0.0361 | +0.1094 |
+
+PGD 下平均动作翻转率为 VITA `0.00062`、TarMAC `0.08089`，平均动作 KL 为 VITA `4.28e-6`、TarMAC `0.02159`。因此 PGD 确实影响了基线策略，而 VITA 的通信过滤显著抑制了这种影响。
+
+结论边界：这组实验缓解了“VITA 只对 legacy 固定方向有效”的质疑，但只有一个训练 seed，不能替代多训练 seed；Random-L2/PGD 与 legacy 的扰动标度不同，不能横向解释哪种攻击更强。
+
+### 3.2 旧 PGD 诊断结论
 
 - KL-PGD 能提高动作 KL，但影响很小。
 - 策略损失 PGD 可提高动作翻转率，但未稳定降低真实 SC2 胜率。
-- 不将 PGD 作为最终主要攻击，不再继续调攻击目标。
+- 新的配对泛化评估表明 VITA 在 PGD 下相对 TarMAC 保持优势，但仍不将 PGD 作为最终主要攻击，不再继续调攻击目标。
 
 ## 4. 当前配置
 
@@ -93,13 +108,14 @@ PGD 结论：
 | 1 | 全量单元测试 | - | DONE | 193 tests OK |
 | 2 | w/o Sender Reputation 100K smoke | 1 | DONE | Node posterior 约 1e-5，Edge/Recovery 路径正常，约 169 FPS |
 | 3 | w/o Edge Trust 100K smoke | 1 | DONE | Edge probability=0、edge keep=1、Recovery loss=0，Node 路径可训练 |
-| 4 | w/o Sender Reputation 10M | 1 | TODO | 自然跑满，不按中期胜率停止 |
-| 5 | w/o Edge Trust 10M | 1 | TODO | 自然跑满，不按中期胜率停止 |
-| 6 | VITA Full 10M | 3 | TODO | 补正式第三 seed |
-| 7 | TarMAC 10M | 3 | TODO | 与 VITA seed3 配对 |
-| 8 | 核心消融 | 2,3 | TODO | seed1 机制语义确认后补齐 |
-| 9 | MAPPO/CommFormer/T2MAC | 1,2,3 | BLOCKED | 统一 legacy 攻击 hook 和 local graph |
-| 10 | 3s5z、6h_vs_8z | 1,2,3 | TODO | MMM2 主结论稳定后启动 |
+| 4 | canonical checkpoint 攻击泛化 | eval 1101,1102,1103 | DONE | Legacy/Random-L2/PGD 均完成 64 episodes，VITA 均值均高于 TarMAC |
+| 5 | w/o Sender Reputation 10M | 1 | TODO | 自然跑满，不按中期胜率停止 |
+| 6 | w/o Edge Trust 10M | 1 | TODO | 自然跑满，不按中期胜率停止 |
+| 7 | VITA Full 10M | 3 | TODO | 补正式第三 seed |
+| 8 | TarMAC 10M | 3 | TODO | 与 VITA seed3 配对 |
+| 9 | 核心消融 | 2,3 | TODO | seed1 机制语义确认后补齐 |
+| 10 | MAPPO/CommFormer/T2MAC | 1,2,3 | BLOCKED | 统一 legacy 攻击 hook 和 local graph |
+| 11 | 3s5z、6h_vs_8z | 1,2,3 | TODO | MMM2 主结论稳定后启动 |
 
 ## 6. 已退出主线
 
@@ -116,7 +132,7 @@ PGD 结论：
 
 ## 7. 下一次操作
 
-1. 提交当前代码、配置、测试和实验文档。
+1. 提交攻击泛化评估工具、测试和本次实验文档更新。
 2. 先跑 w/o Sender Reputation seed1 的 10M 正式实验。
 3. 完成后再跑 w/o Edge Trust seed1 的 10M 正式实验。
 4. 不再修改 Full，不再新增攻击模型或路由模块。
