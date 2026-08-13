@@ -427,6 +427,11 @@ class VITAAgent(torch.nn.Module):
     def _zero_scalar(self, ref: torch.Tensor) -> torch.Tensor:
         return torch.zeros(1, device=ref.device, dtype=ref.dtype)
 
+    @staticmethod
+    def _masked_mean(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        weights = mask.to(dtype=values.dtype)
+        return (values * weights).sum() / weights.sum().clamp_min(1.0)
+
     def _zero_belief_debug(self, ref: torch.Tensor) -> Dict[str, torch.Tensor]:
         zero = self._zero_scalar(ref)
         return {
@@ -461,19 +466,19 @@ class VITAAgent(torch.nn.Module):
             return metrics
 
         flat_valid = valid_mask.bool()
-        if not bool(flat_valid.any()):
-            return metrics
-
-        scores = probs.squeeze(-1)[flat_valid].clamp(0.0, 1.0)
-        target = targets.squeeze(-1)[flat_valid].clamp(0.0, 1.0)
+        scores = probs.squeeze(-1).clamp(0.0, 1.0)
+        target = targets.squeeze(-1).clamp(0.0, 1.0)
         target_pos = target > threshold
         pred_pos = scores > threshold
+        valid_float = flat_valid.float()
 
-        tp = (pred_pos & target_pos).float().sum()
-        fp = (pred_pos & (~target_pos)).float().sum()
-        fn = ((~pred_pos) & target_pos).float().sum()
+        tp = ((pred_pos & target_pos).float() * valid_float).sum()
+        fp = ((pred_pos & (~target_pos)).float() * valid_float).sum()
+        fn = (((~pred_pos) & target_pos).float() * valid_float).sum()
 
-        metrics["malicious_acc"] = (pred_pos == target_pos).float().mean()
+        metrics["malicious_acc"] = self._masked_mean(
+            (pred_pos == target_pos).float(), flat_valid
+        )
         metrics["malicious_precision"] = tp / (tp + fp).clamp_min(1.0)
         metrics["malicious_recall"] = tp / (tp + fn).clamp_min(1.0)
         metrics["malicious_f1"] = (
@@ -482,8 +487,12 @@ class VITAAgent(torch.nn.Module):
             * metrics["malicious_recall"]
             / (metrics["malicious_precision"] + metrics["malicious_recall"]).clamp_min(1e-6)
         )
-        metrics["malicious_pred_pos_rate"] = pred_pos.float().mean()
-        metrics["malicious_target_pos_rate"] = target_pos.float().mean()
+        metrics["malicious_pred_pos_rate"] = self._masked_mean(
+            pred_pos.float(), flat_valid
+        )
+        metrics["malicious_target_pos_rate"] = self._masked_mean(
+            target_pos.float(), flat_valid
+        )
         return metrics
 
     def _retention_diagnostics(
@@ -508,9 +517,6 @@ class VITAAgent(torch.nn.Module):
         }
 
         flat_valid = valid_mask.bool()
-        if not bool(flat_valid.any()):
-            return metrics
-
         keep = keep_weights.squeeze(-1).clamp(0.0, 1.0)
         valid_float = flat_valid.float()
         keep = keep * valid_float
@@ -523,10 +529,8 @@ class VITAAgent(torch.nn.Module):
 
             mal_mask = (mal > 0.5) & flat_valid
             clean_mask = (~(mal > 0.5)) & flat_valid
-            if bool(mal_mask.any()):
-                metrics["malicious_keep_ratio"] = keep[mal_mask].mean()
-            if bool(clean_mask.any()):
-                metrics["clean_keep_ratio"] = keep[clean_mask].mean()
+            metrics["malicious_keep_ratio"] = self._masked_mean(keep, mal_mask)
+            metrics["clean_keep_ratio"] = self._masked_mean(keep, clean_mask)
 
         if utility_targets is not None:
             util = utility_targets.squeeze(-1).clamp(0.0, 1.0)
@@ -535,10 +539,8 @@ class VITAAgent(torch.nn.Module):
 
             useful_mask = (util > useful_threshold) & flat_valid
             useless_mask = (~(util > useful_threshold)) & flat_valid
-            if bool(useful_mask.any()):
-                metrics["useful_keep_ratio"] = keep[useful_mask].mean()
-            if bool(useless_mask.any()):
-                metrics["useless_keep_ratio"] = keep[useless_mask].mean()
+            metrics["useful_keep_ratio"] = self._masked_mean(keep, useful_mask)
+            metrics["useless_keep_ratio"] = self._masked_mean(keep, useless_mask)
 
         return metrics
 
@@ -1108,29 +1110,33 @@ class VITAAgent(torch.nn.Module):
             supervision_mask = node_supervision_mask if node_supervision_mask is not None else neighbor_mask
             if supervision_mask is not None:
                 node_mask = node_mask & (supervision_mask > 0.5)
-            if bool(node_mask.any()):
-                node_target = node_targets.clamp(0.0, 1.0)
-                pos = node_target[node_mask].sum().clamp_min(1.0)
-                neg = ((1.0 - node_target)[node_mask]).sum().clamp_min(1.0)
-                pos_weight = (neg / pos).detach()
-                node_bce = F.binary_cross_entropy_with_logits(
-                    node_logits,
-                    node_target,
-                    reduction="none",
-                    pos_weight=pos_weight,
-                )
-                node_weight = float(getattr(self.cfg, "trust_node_weight", 1.0))
-                loss = loss + node_weight * (node_bce * node_mask.float()).sum() / node_mask.float().sum().clamp_min(1.0)
+            node_target = node_targets.clamp(0.0, 1.0)
+            node_mask_float = node_mask.float()
+            pos = (node_target * node_mask_float).sum().clamp_min(1.0)
+            neg = ((1.0 - node_target) * node_mask_float).sum().clamp_min(1.0)
+            pos_weight = (neg / pos).detach()
+            node_bce = F.binary_cross_entropy_with_logits(
+                node_logits,
+                node_target,
+                reduction="none",
+                pos_weight=pos_weight,
+            )
+            node_weight = float(getattr(self.cfg, "trust_node_weight", 1.0))
+            loss = loss + node_weight * (
+                node_bce * node_mask_float
+            ).sum() / node_mask_float.sum().clamp_min(1.0)
 
         if edge_targets is None:
             if utility_logits is not None and utility_targets is not None:
+                w = float(max(0.0, getattr(self.cfg, "trust_counterfactual_weight", 1.0)))
+                if w <= 0.0:
+                    return loss
                 util_mask = torch.ones_like(utility_logits, dtype=torch.bool)
                 if neighbor_mask is not None:
                     util_mask = util_mask & (neighbor_mask > 0.5)
                 if bool(util_mask.any()):
                     util_target = utility_targets.clamp(0.0, 1.0)
                     bce = F.binary_cross_entropy_with_logits(utility_logits, util_target, reduction="none")
-                    w = float(max(0.0, getattr(self.cfg, "trust_counterfactual_weight", 1.0)))
                     loss = loss + w * (bce * util_mask.float()).sum() / util_mask.float().sum().clamp_min(1.0)
                     if bool((util_target[util_mask] > 0.5).any()) and bool((util_target[util_mask] <= 0.5).any()):
                         util_prob = torch.sigmoid(utility_logits)
@@ -1144,12 +1150,11 @@ class VITAAgent(torch.nn.Module):
         supervision_mask = edge_supervision_mask if edge_supervision_mask is not None else neighbor_mask
         if supervision_mask is not None:
             mal_mask = mal_mask & (supervision_mask > 0.5)
-        if not bool(mal_mask.any()):
-            return loss
 
         target = edge_targets.clamp(0.0, 1.0)
-        pos = target[mal_mask].sum().clamp_min(1.0)
-        neg = ((1.0 - target)[mal_mask]).sum().clamp_min(1.0)
+        mal_mask_float = mal_mask.float()
+        pos = (target * mal_mask_float).sum().clamp_min(1.0)
+        neg = ((1.0 - target) * mal_mask_float).sum().clamp_min(1.0)
         pos_weight = (neg / pos).detach()
         bce = F.binary_cross_entropy_with_logits(
             malicious_logits,
@@ -1158,7 +1163,9 @@ class VITAAgent(torch.nn.Module):
             pos_weight=pos_weight,
         )
         weight = float(getattr(self.cfg, "trust_malicious_weight", 1.0))
-        loss = loss + weight * (bce * mal_mask.float()).sum() / mal_mask.float().sum().clamp_min(1.0)
+        loss = loss + weight * (
+            bce * mal_mask_float
+        ).sum() / mal_mask_float.sum().clamp_min(1.0)
 
         preliminary_weight = float(
             max(0.0, getattr(self.cfg, "trust_preliminary_edge_weight", 0.0))
@@ -1171,36 +1178,45 @@ class VITAAgent(torch.nn.Module):
                 pos_weight=pos_weight,
             )
             loss = loss + preliminary_weight * (
-                preliminary_bce * mal_mask.float()
-            ).sum() / mal_mask.float().sum().clamp_min(1.0)
+                preliminary_bce * mal_mask_float
+            ).sum() / mal_mask_float.sum().clamp_min(1.0)
 
         mal_bool = (target > 0.5) & mal_mask
         clean_bool = (~(target > 0.5)) & mal_mask
-        if bool(mal_bool.any()) and bool(clean_bool.any()):
-            malicious_prob = torch.sigmoid(malicious_logits)
-            mal_mean = malicious_prob[mal_bool].mean()
-            clean_mean = malicious_prob[clean_bool].mean()
-            margin = float(max(0.0, getattr(self.cfg, "trust_margin", 0.1)))
-            margin_weight = float(max(0.0, getattr(self.cfg, "trust_margin_weight", 0.5)))
-            loss = loss + margin_weight * F.relu(margin - (mal_mean - clean_mean))
+        malicious_prob = torch.sigmoid(malicious_logits)
+        mal_mean = self._masked_mean(malicious_prob, mal_bool)
+        clean_mean = self._masked_mean(malicious_prob, clean_bool)
+        margin = float(max(0.0, getattr(self.cfg, "trust_margin", 0.1)))
+        margin_weight = float(max(0.0, getattr(self.cfg, "trust_margin_weight", 0.5)))
+        has_both_classes = (
+            (mal_bool.float().sum() > 0) & (clean_bool.float().sum() > 0)
+        ).to(malicious_prob.dtype)
+        loss = loss + margin_weight * has_both_classes * F.relu(
+            margin - (mal_mean - clean_mean)
+        )
 
         consistency_weight = float(max(0.0, getattr(self.cfg, "trust_consistency_weight", 0.0)))
         if consistency_scores is not None and consistency_weight > 0.0:
             consistency_target = (1.0 - target).clamp(0.0, 1.0)
             mse = F.mse_loss(consistency_scores, consistency_target, reduction="none")
-            loss = loss + consistency_weight * (mse * mal_mask.float()).sum() / mal_mask.float().sum().clamp_min(1.0)
-            if bool(mal_bool.any()) and bool(clean_bool.any()):
-                clean_consistency = consistency_scores[clean_bool].mean()
-                mal_consistency = consistency_scores[mal_bool].mean()
-                margin = float(max(0.0, getattr(self.cfg, "trust_consistency_margin", 0.05)))
-                loss = loss + consistency_weight * F.relu(margin - (clean_consistency - mal_consistency))
+            loss = loss + consistency_weight * (
+                mse * mal_mask_float
+            ).sum() / mal_mask_float.sum().clamp_min(1.0)
+            clean_consistency = self._masked_mean(consistency_scores, clean_bool)
+            mal_consistency = self._masked_mean(consistency_scores, mal_bool)
+            margin = float(max(0.0, getattr(self.cfg, "trust_consistency_margin", 0.05)))
+            loss = loss + consistency_weight * has_both_classes * F.relu(
+                margin - (clean_consistency - mal_consistency)
+            )
 
         if utility_logits is not None and utility_targets is not None:
+            w = float(max(0.0, getattr(self.cfg, "trust_counterfactual_weight", 1.0)))
+            if w <= 0.0:
+                return loss
             util_mask = mal_mask if neighbor_mask is None else (neighbor_mask > 0.5)
             util_target = utility_targets.clamp(0.0, 1.0)
             if bool(util_mask.any()):
                 bce = F.binary_cross_entropy_with_logits(utility_logits, util_target, reduction="none")
-                w = float(max(0.0, getattr(self.cfg, "trust_counterfactual_weight", 1.0)))
                 loss = loss + w * (bce * util_mask.float()).sum() / util_mask.float().sum().clamp_min(1.0)
                 if bool((util_target[util_mask] > 0.5).any()) and bool((util_target[util_mask] <= 0.5).any()):
                     util_prob = torch.sigmoid(utility_logits)
@@ -1734,6 +1750,7 @@ class VITAAgent(torch.nn.Module):
             edge_attack_targets=edge_corrupt_mask,
             drop_targets=edge_drop_mask,
             training=training,
+            collect_diagnostics=bool(training) or bool(collect_debug),
         )
         communication_mask = recovery_out["candidate_mask"]
         online_source_out = None
@@ -2065,26 +2082,17 @@ class VITAAgent(torch.nn.Module):
                     + recovery_out["recovery_loss"]
                 )
 
-        candidate_valid_mask = (sender_mask > 0.5).squeeze(-1)
-        attacked_valid_mask = (attacked_recv_mask > 0.5).squeeze(-1)
-        utility_values = reliability.squeeze(-1)[attacked_valid_mask]
-
         zero = self._zero_scalar(self_feat)
-        trust_score_mean = utility_values.mean() if utility_values.numel() > 0 else zero
+        full_diagnostics = bool(collect_debug)
+        core_diagnostics = bool(training) or full_diagnostics
+
+        trust_score_mean = zero
         trust_score_p10 = zero
         trust_score_p50 = zero
         trust_score_p90 = zero
-
-        comm_valid_neighbors = candidate_valid_mask.float().sum(dim=-1).mean()
-        comm_kept_neighbors = aggregate_mask.squeeze(-1).sum(dim=-1).mean()
-        trust_gate_ratio = comm_kept_neighbors / comm_valid_neighbors.clamp_min(1.0)
-
-        malicious_prob = (
-            torch.sigmoid(malicious_logits).clamp(0.0, 1.0)
-            if self.cfg.enable_edge_trust
-            else torch.zeros_like(malicious_logits)
-        )
-
+        comm_valid_neighbors = zero
+        comm_kept_neighbors = zero
+        trust_gate_ratio = zero
         comm_malicious_ratio = zero
         trust_malicious_gap = zero
         malicious_score_mean = zero
@@ -2105,6 +2113,9 @@ class VITAAgent(torch.nn.Module):
         node_reputation_attacked_mean = zero
         node_reputation_clean_mean = zero
         node_reputation_gap = zero
+        node_evidence_abs_mean = zero
+        node_evidence_weight_mean = zero
+        preliminary_edge_attack_mean = zero
         allocation_score_mean = zero
         allocation_score_mal = zero
         allocation_score_clean = zero
@@ -2125,8 +2136,8 @@ class VITAAgent(torch.nn.Module):
         consistency_score_mal = zero
         consistency_score_clean = zero
         consistency_malicious_gap = zero
-        node_attack_rate = node_attack_mask.mean()
-        edge_attack_rate = edge_attack_mask.mean()
+        node_attack_rate = zero
+        edge_attack_rate = zero
         node_keep_mean = zero
         edge_keep_mean = zero
         attacked_node_keep_ratio = zero
@@ -2145,6 +2156,7 @@ class VITAAgent(torch.nn.Module):
         online_edge_posterior_attacked_mean = zero
         online_edge_posterior_clean_mean = zero
         online_edge_posterior_gap = zero
+
         receiver_threshold_mean_metric = receiver_threshold_mean
         receiver_keep_rate_metric = receiver_keep_rate
         receiver_threshold_loss_metric = receiver_threshold_loss
@@ -2154,210 +2166,283 @@ class VITAAgent(torch.nn.Module):
         harmful_message_leakage_ratio_metric = harmful_message_leakage_ratio
         useful_keep_violation_metric = useful_keep_violation
         harmful_leak_violation_metric = harmful_leak_violation
-        received_denom = attacked_recv_mask.sum().clamp_min(1.0)
-        node_evidence_abs_mean = (
-            bounded_node_evidence.abs() * attacked_recv_mask
-        ).sum() / received_denom
-        node_evidence_weight_mean = (
-            node_evidence_weight * attacked_recv_mask
-        ).sum() / received_denom
-        preliminary_edge_attack_mean = (
-            preliminary_edge_prob * attacked_recv_mask
-        ).sum() / received_denom
 
-        if utility_values.numel() > 0:
-            node_keep_mean = node_keep.squeeze(-1)[attacked_valid_mask].mean()
-            edge_keep_mean = edge_keep.squeeze(-1)[attacked_valid_mask].mean()
+        malicious_prob = (
+            torch.sigmoid(malicious_logits).clamp(0.0, 1.0)
+            if self.cfg.enable_edge_trust
+            else torch.zeros_like(malicious_logits)
+        )
 
-        if bool(attacked_valid_mask.any()):
-            node_reputation_prior_mean = reputation_prior.squeeze(-1)[attacked_valid_mask].mean()
-            node_reputation_posterior_mean = node_attack_posterior.squeeze(-1)[attacked_valid_mask].mean()
+        if core_diagnostics:
+            candidate_valid_mask = (sender_mask > 0.5).squeeze(-1)
+            attacked_valid_mask = (attacked_recv_mask > 0.5).squeeze(-1)
+            aggregate_keep = aggregate_mask.squeeze(-1)
+            sender_valid_mask = candidate_valid_mask
+            node_attack_target = node_attack_mask.squeeze(-1).clamp(0.0, 1.0)
+            link_attack_target = torch.maximum(
+                edge_corrupt_mask, edge_drop_mask
+            ).squeeze(-1).clamp(0.0, 1.0)
+
+            trust_score_mean = self._masked_mean(
+                reliability.squeeze(-1), attacked_valid_mask
+            )
+            comm_valid_neighbors = candidate_valid_mask.float().sum(dim=-1).mean()
+            comm_kept_neighbors = aggregate_keep.sum(dim=-1).mean()
+            trust_gate_ratio = (
+                comm_kept_neighbors / comm_valid_neighbors.clamp_min(1.0)
+            )
+            node_attack_rate = node_attack_mask.mean()
+            edge_attack_rate = edge_attack_mask.mean()
+            comm_malicious_ratio = self._masked_mean(
+                combined_edge_targets.squeeze(-1), attacked_valid_mask
+            )
+            node_keep_mean = self._masked_mean(
+                node_keep.squeeze(-1), attacked_valid_mask
+            )
+            edge_keep_mean = self._masked_mean(
+                edge_keep.squeeze(-1), attacked_valid_mask
+            )
+
             node_cls_metrics = self._binary_classification_stats(
                 1.0 - node_keep,
                 node_attack_mask,
                 attacked_valid_mask,
             )
-            node_attack_acc = node_cls_metrics["malicious_acc"]
-            node_attack_precision = node_cls_metrics["malicious_precision"]
-            node_attack_recall = node_cls_metrics["malicious_recall"]
             node_attack_f1 = node_cls_metrics["malicious_f1"]
-
-            attacked_sender_mask = (node_attack_mask.squeeze(-1) > 0.5) & attacked_valid_mask
-            clean_sender_mask = (~(node_attack_mask.squeeze(-1) > 0.5)) & attacked_valid_mask
-            if bool(attacked_sender_mask.any()):
-                node_reputation_attacked_mean = node_attack_posterior.squeeze(-1)[attacked_sender_mask].mean()
-            if bool(clean_sender_mask.any()):
-                node_reputation_clean_mean = node_attack_posterior.squeeze(-1)[clean_sender_mask].mean()
-            if bool(attacked_sender_mask.any()) and bool(clean_sender_mask.any()):
-                node_reputation_gap = node_reputation_attacked_mean - node_reputation_clean_mean
-
-            comm_malicious_ratio = combined_edge_targets.squeeze(-1)[attacked_valid_mask].mean()
-
             cls_metrics = self._binary_classification_stats(
                 malicious_prob,
                 combined_edge_targets,
                 attacked_valid_mask,
             )
-            malicious_acc = cls_metrics["malicious_acc"]
-            malicious_precision = cls_metrics["malicious_precision"]
-            malicious_recall = cls_metrics["malicious_recall"]
             malicious_f1 = cls_metrics["malicious_f1"]
-            malicious_pred_pos_rate = cls_metrics["malicious_pred_pos_rate"]
-            malicious_target_pos_rate = cls_metrics["malicious_target_pos_rate"]
 
             keep_metrics = self._retention_diagnostics(
                 aggregate_mask,
                 attacked_valid_mask,
-                malicious_targets=torch.maximum(node_attack_mask, combined_edge_targets),
-                utility_targets=utility_targets,
-            )
-            kept_malicious_ratio = keep_metrics["kept_malicious_ratio"]
-            dropped_malicious_ratio = keep_metrics["dropped_malicious_ratio"]
-            malicious_keep_ratio = keep_metrics["malicious_keep_ratio"]
-            clean_keep_ratio = keep_metrics["clean_keep_ratio"]
-            kept_utility_target_mean = keep_metrics["kept_utility_target_mean"]
-            dropped_utility_target_mean = keep_metrics["dropped_utility_target_mean"]
-            useful_keep_ratio = keep_metrics["useful_keep_ratio"]
-            useless_keep_ratio = keep_metrics["useless_keep_ratio"]
-
-            malicious_mask = (combined_edge_targets.squeeze(-1) > 0.5) & attacked_valid_mask
-            clean_mask = (~(combined_edge_targets.squeeze(-1) > 0.5)) & attacked_valid_mask
-            if bool(malicious_mask.any()) and bool(clean_mask.any()):
-                malicious_score_mal = malicious_prob.squeeze(-1)[malicious_mask].mean()
-                malicious_score_clean = malicious_prob.squeeze(-1)[clean_mask].mean()
-                malicious_score_mean = malicious_prob.squeeze(-1)[attacked_valid_mask].mean()
-                trust_malicious_gap = malicious_score_mal - malicious_score_clean
-
-        attacked_node_mask = (node_attack_mask.squeeze(-1) > 0.5) & attacked_valid_mask
-        if bool(attacked_node_mask.any()):
-            attacked_node_keep_ratio = node_keep.squeeze(-1)[attacked_node_mask].mean()
-
-        attacked_edge_mask = (edge_corrupt_mask.squeeze(-1) > 0.5) & attacked_valid_mask
-        if bool(attacked_edge_mask.any()):
-            attacked_edge_keep_ratio = aggregate_mask.squeeze(-1)[attacked_edge_mask].mean()
-
-        aggregate_keep = aggregate_mask.squeeze(-1)
-        sender_valid_mask = candidate_valid_mask
-        node_attack_target = node_attack_mask.squeeze(-1).clamp(0.0, 1.0)
-        link_attack_target = torch.maximum(
-            edge_corrupt_mask, edge_drop_mask
-        ).squeeze(-1).clamp(0.0, 1.0)
-        clean_message_mask = (
-            (node_attack_target <= 0.5)
-            & (link_attack_target <= 0.5)
-            & sender_valid_mask
-        )
-        if bool(clean_message_mask.any()):
-            clean_message_keep_ratio = aggregate_keep[clean_message_mask].mean()
-
-        attacked_node_message_mask = (
-            (node_attack_target > 0.5) & sender_valid_mask
-        )
-        if bool(attacked_node_message_mask.any()):
-            attacked_node_message_leakage_ratio = aggregate_keep[
-                attacked_node_message_mask
-            ].mean()
-
-        recoverable_link_mask = (
-            (node_attack_target <= 0.5)
-            & (link_attack_target > 0.5)
-            & sender_valid_mask
-        )
-        if bool(recoverable_link_mask.any()):
-            recoverable_link_keep_ratio = aggregate_keep[
-                recoverable_link_mask
-            ].mean()
-
-        recovery_quality = recovery_out["recovery_quality_target"].squeeze(-1)
-        recovery_diagnostic_mask = (
-            recovery_out["recovery_diagnostic_mask"].squeeze(-1) > 0.5
-        )
-        quality_threshold = float(
-            max(
-                0.0,
-                min(
-                    1.0,
-                    getattr(
-                        self.cfg,
-                        "message_recovery_good_quality_threshold",
-                        0.8,
-                    ),
+                malicious_targets=torch.maximum(
+                    node_attack_mask, combined_edge_targets
                 ),
             )
-        )
-        good_recovery_mask = (
-            recovery_diagnostic_mask
-            & (recovery_quality >= quality_threshold)
-            & sender_valid_mask
-        )
-        bad_recovery_mask = (
-            recovery_diagnostic_mask
-            & (recovery_quality < quality_threshold)
-            & sender_valid_mask
-        )
-        if bool(good_recovery_mask.any()):
-            good_recovery_keep_ratio = aggregate_keep[
-                good_recovery_mask
-            ].mean()
-        if bool(bad_recovery_mask.any()):
-            bad_recovery_keep_ratio = aggregate_keep[
-                bad_recovery_mask
-            ].mean()
+            malicious_keep_ratio = keep_metrics["malicious_keep_ratio"]
+            clean_keep_ratio = keep_metrics["clean_keep_ratio"]
 
-        valid_float = sender_valid_mask.to(aggregate_keep.dtype)
-        node_harm = node_attack_target * valid_float
-        link_harm = (
-            (1.0 - node_attack_target)
-            * link_attack_target
-            * (1.0 - recovery_quality)
-            * valid_float
-        )
-        harmful_weight = (node_harm + link_harm).clamp(0.0, 1.0)
-        if bool((harmful_weight > 1e-6).any()):
-            quality_weighted_harmful_keep_ratio = (
-                aggregate_keep * harmful_weight
-            ).sum() / harmful_weight.sum().clamp_min(1e-6)
-
-        if online_source_out is not None:
-            online_availability = online_source_out["availability"].squeeze(-1)
-            online_recovery_weight = online_source_out["recovery_weight"].squeeze(-1)
-            online_edge_posterior = final_edge_attack_prob.squeeze(-1)
-            if bool(sender_valid_mask.any()):
-                online_availability_mean = online_availability[
-                    sender_valid_mask
-                ].mean()
-            if bool(clean_message_mask.any()):
-                online_clean_message_availability = online_availability[
-                    clean_message_mask
-                ].mean()
-            if bool(attacked_node_message_mask.any()):
-                online_attacked_node_availability = online_availability[
-                    attacked_node_message_mask
-                ].mean()
-            if bool(recoverable_link_mask.any()):
-                online_recoverable_link_availability = online_availability[
-                    recoverable_link_mask
-                ].mean()
-                online_recoverable_link_recovery_weight = online_recovery_weight[
-                    recoverable_link_mask
-                ].mean()
-                online_edge_posterior_attacked_mean = online_edge_posterior[
-                    recoverable_link_mask
-                ].mean()
-            clean_link_mask = (
+            clean_message_mask = (
                 (node_attack_target <= 0.5)
                 & (link_attack_target <= 0.5)
                 & sender_valid_mask
             )
-            if bool(clean_link_mask.any()):
-                online_edge_posterior_clean_mean = online_edge_posterior[
-                    clean_link_mask
-                ].mean()
-            if bool(recoverable_link_mask.any()) and bool(clean_link_mask.any()):
+            clean_message_keep_ratio = self._masked_mean(
+                aggregate_keep, clean_message_mask
+            )
+            attacked_node_message_mask = (
+                (node_attack_target > 0.5) & sender_valid_mask
+            )
+            attacked_node_message_leakage_ratio = self._masked_mean(
+                aggregate_keep, attacked_node_message_mask
+            )
+            recoverable_link_mask = (
+                (node_attack_target <= 0.5)
+                & (link_attack_target > 0.5)
+                & sender_valid_mask
+            )
+            recoverable_link_keep_ratio = self._masked_mean(
+                aggregate_keep, recoverable_link_mask
+            )
+
+        if full_diagnostics:
+            malicious_acc = cls_metrics["malicious_acc"]
+            malicious_precision = cls_metrics["malicious_precision"]
+            malicious_recall = cls_metrics["malicious_recall"]
+            malicious_pred_pos_rate = cls_metrics["malicious_pred_pos_rate"]
+            malicious_target_pos_rate = cls_metrics["malicious_target_pos_rate"]
+            node_attack_acc = node_cls_metrics["malicious_acc"]
+            node_attack_precision = node_cls_metrics["malicious_precision"]
+            node_attack_recall = node_cls_metrics["malicious_recall"]
+
+            received_denom = attacked_recv_mask.sum().clamp_min(1.0)
+            node_evidence_abs_mean = (
+                bounded_node_evidence.abs() * attacked_recv_mask
+            ).sum() / received_denom
+            node_evidence_weight_mean = (
+                node_evidence_weight * attacked_recv_mask
+            ).sum() / received_denom
+            preliminary_edge_attack_mean = (
+                preliminary_edge_prob * attacked_recv_mask
+            ).sum() / received_denom
+            node_reputation_prior_mean = self._masked_mean(
+                reputation_prior.squeeze(-1), attacked_valid_mask
+            )
+            node_reputation_posterior_mean = self._masked_mean(
+                node_attack_posterior.squeeze(-1), attacked_valid_mask
+            )
+
+            attacked_sender_mask = (
+                (node_attack_target > 0.5) & attacked_valid_mask
+            )
+            clean_sender_mask = (
+                (node_attack_target <= 0.5) & attacked_valid_mask
+            )
+            node_reputation_attacked_mean = self._masked_mean(
+                node_attack_posterior.squeeze(-1), attacked_sender_mask
+            )
+            node_reputation_clean_mean = self._masked_mean(
+                node_attack_posterior.squeeze(-1), clean_sender_mask
+            )
+            has_both_sender_classes = (
+                (attacked_sender_mask.float().sum() > 0)
+                & (clean_sender_mask.float().sum() > 0)
+            ).to(node_reputation_attacked_mean.dtype)
+            node_reputation_gap = (
+                node_reputation_attacked_mean - node_reputation_clean_mean
+            ) * has_both_sender_classes
+
+            keep_metrics = self._retention_diagnostics(
+                aggregate_mask,
+                attacked_valid_mask,
+                malicious_targets=torch.maximum(
+                    node_attack_mask, combined_edge_targets
+                ),
+                utility_targets=utility_targets,
+            )
+            kept_malicious_ratio = keep_metrics["kept_malicious_ratio"]
+            dropped_malicious_ratio = keep_metrics["dropped_malicious_ratio"]
+            kept_utility_target_mean = keep_metrics[
+                "kept_utility_target_mean"
+            ]
+            dropped_utility_target_mean = keep_metrics[
+                "dropped_utility_target_mean"
+            ]
+            useful_keep_ratio = keep_metrics["useful_keep_ratio"]
+            useless_keep_ratio = keep_metrics["useless_keep_ratio"]
+
+            malicious_mask = (
+                (combined_edge_targets.squeeze(-1) > 0.5)
+                & attacked_valid_mask
+            )
+            clean_mask = (
+                (combined_edge_targets.squeeze(-1) <= 0.5)
+                & attacked_valid_mask
+            )
+            malicious_score_mal = self._masked_mean(
+                malicious_prob.squeeze(-1), malicious_mask
+            )
+            malicious_score_clean = self._masked_mean(
+                malicious_prob.squeeze(-1), clean_mask
+            )
+            malicious_score_mean = self._masked_mean(
+                malicious_prob.squeeze(-1), attacked_valid_mask
+            )
+            has_both_edge_classes = (
+                (malicious_mask.float().sum() > 0)
+                & (clean_mask.float().sum() > 0)
+            ).to(malicious_score_mal.dtype)
+            trust_malicious_gap = (
+                malicious_score_mal - malicious_score_clean
+            ) * has_both_edge_classes
+
+            attacked_node_keep_ratio = self._masked_mean(
+                node_keep.squeeze(-1), attacked_sender_mask
+            )
+            attacked_edge_mask = (
+                (edge_corrupt_mask.squeeze(-1) > 0.5)
+                & attacked_valid_mask
+            )
+            attacked_edge_keep_ratio = self._masked_mean(
+                aggregate_keep, attacked_edge_mask
+            )
+
+            recovery_quality = recovery_out[
+                "recovery_quality_target"
+            ].squeeze(-1)
+            recovery_diagnostic_mask = (
+                recovery_out["recovery_diagnostic_mask"].squeeze(-1) > 0.5
+            )
+            quality_threshold = float(
+                max(
+                    0.0,
+                    min(
+                        1.0,
+                        getattr(
+                            self.cfg,
+                            "message_recovery_good_quality_threshold",
+                            0.8,
+                        ),
+                    ),
+                )
+            )
+            good_recovery_mask = (
+                recovery_diagnostic_mask
+                & (recovery_quality >= quality_threshold)
+                & sender_valid_mask
+            )
+            bad_recovery_mask = (
+                recovery_diagnostic_mask
+                & (recovery_quality < quality_threshold)
+                & sender_valid_mask
+            )
+            good_recovery_keep_ratio = self._masked_mean(
+                aggregate_keep, good_recovery_mask
+            )
+            bad_recovery_keep_ratio = self._masked_mean(
+                aggregate_keep, bad_recovery_mask
+            )
+
+            valid_float = sender_valid_mask.to(aggregate_keep.dtype)
+            node_harm = node_attack_target * valid_float
+            link_harm = (
+                (1.0 - node_attack_target)
+                * link_attack_target
+                * (1.0 - recovery_quality)
+                * valid_float
+            )
+            harmful_weight = (node_harm + link_harm).clamp(0.0, 1.0)
+            quality_weighted_harmful_keep_ratio = (
+                aggregate_keep * harmful_weight
+            ).sum() / harmful_weight.sum().clamp_min(1e-6)
+
+            if online_source_out is not None:
+                online_availability = online_source_out[
+                    "availability"
+                ].squeeze(-1)
+                online_recovery_weight = online_source_out[
+                    "recovery_weight"
+                ].squeeze(-1)
+                online_edge_posterior = final_edge_attack_prob.squeeze(-1)
+                online_availability_mean = self._masked_mean(
+                    online_availability, sender_valid_mask
+                )
+                online_clean_message_availability = self._masked_mean(
+                    online_availability, clean_message_mask
+                )
+                online_attacked_node_availability = self._masked_mean(
+                    online_availability, attacked_node_message_mask
+                )
+                online_recoverable_link_availability = self._masked_mean(
+                    online_availability, recoverable_link_mask
+                )
+                online_recoverable_link_recovery_weight = self._masked_mean(
+                    online_recovery_weight, recoverable_link_mask
+                )
+                online_edge_posterior_attacked_mean = self._masked_mean(
+                    online_edge_posterior, recoverable_link_mask
+                )
+                clean_link_mask = (
+                    (node_attack_target <= 0.5)
+                    & (link_attack_target <= 0.5)
+                    & sender_valid_mask
+                )
+                online_edge_posterior_clean_mean = self._masked_mean(
+                    online_edge_posterior, clean_link_mask
+                )
+                has_both_link_classes = (
+                    (recoverable_link_mask.float().sum() > 0)
+                    & (clean_link_mask.float().sum() > 0)
+                ).to(online_edge_posterior_attacked_mean.dtype)
                 online_edge_posterior_gap = (
                     online_edge_posterior_attacked_mean
                     - online_edge_posterior_clean_mean
-                )
+                ) * has_both_link_classes
+
 
         effective_trust_strength = (
             float(self.trust_strength) if bool(self.cfg.enable_trust) else 0.0

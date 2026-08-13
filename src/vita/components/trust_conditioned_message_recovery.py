@@ -190,6 +190,7 @@ class TrustConditionedMessageRecovery(nn.Module):
         edge_attack_targets: torch.Tensor | None = None,
         drop_targets: torch.Tensor | None = None,
         training: bool = False,
+        collect_diagnostics: bool = True,
     ) -> Dict[str, torch.Tensor]:
         sender_mask = torch.nan_to_num(sender_mask.float(), nan=0.0).clamp(0.0, 1.0)
         received_mask = torch.nan_to_num(received_mask.float(), nan=0.0).clamp(0.0, 1.0) * sender_mask
@@ -208,15 +209,28 @@ class TrustConditionedMessageRecovery(nn.Module):
             routing_harmful_target = (
                 (1.0 - routing_useful_target) * sender_mask
             ).detach()
-            diagnostics = self._diagnostics(
-                received_messages,
-                received_messages,
-                torch.zeros_like(edge_issue),
-                sender_mask,
-                clean_messages,
-                node_attack_targets,
-                edge_attack_targets,
-                drop_targets,
+            diagnostics = (
+                self._diagnostics(
+                    received_messages,
+                    received_messages,
+                    torch.zeros_like(edge_issue),
+                    sender_mask,
+                    clean_messages,
+                    node_attack_targets,
+                    edge_attack_targets,
+                    drop_targets,
+                )
+                if collect_diagnostics
+                else self._diagnostics(
+                    received_messages,
+                    received_messages,
+                    torch.zeros_like(edge_issue),
+                    sender_mask,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
             )
             return {
                 "candidate_messages": received_messages,
@@ -361,10 +375,10 @@ class TrustConditionedMessageRecovery(nn.Module):
             received_messages,
             repair_alpha,
             sender_mask,
-            clean_messages,
-            node_attack_targets,
-            edge_attack_targets,
-            drop_targets,
+            clean_messages if collect_diagnostics else None,
+            node_attack_targets if collect_diagnostics else None,
+            edge_attack_targets if collect_diagnostics else None,
+            drop_targets if collect_diagnostics else None,
         )
         recovery_loss = zero
         recovery_raw = diagnostics["recovery_raw"]

@@ -252,110 +252,23 @@ class R_VITA:
             "critic_grad_norm": 0.0,
             "ratio": 0.0,
             "kl": 0.0,
-            "kl_raw": 0.0,
-            "vib_consistency_loss": 0.0,
-            "vib_consistency_raw": 0.0,
-            "belief_prior_loss": 0.0,
-            "belief_error": 0.0,
-            "belief_self_conf": 0.0,
-            "belief_comm_conf": 0.0,
-            "reliable_evidence_mass": 0.0,
-            "route_w_self": 0.0,
-            "route_w_social": 0.0,
-            "route_w_prior": 0.0,
             "trust_loss": 0.0,
-            "trust_score_mean": 0.0,
-            "trust_score_p10": 0.0,
-            "trust_score_p50": 0.0,
-            "trust_score_p90": 0.0,
-            "trust_gate_ratio": 0.0,
-            "comm_valid_neighbors": 0.0,
-            "comm_kept_neighbors": 0.0,
-            "comm_malicious_ratio": 0.0,
-            "trust_malicious_gap": 0.0,
-            "malicious_acc": 0.0,
-            "malicious_precision": 0.0,
-            "malicious_recall": 0.0,
-            "malicious_f1": 0.0,
-            "malicious_pred_pos_rate": 0.0,
-            "malicious_target_pos_rate": 0.0,
-            "node_attack_acc": 0.0,
-            "node_attack_precision": 0.0,
-            "node_attack_recall": 0.0,
+            "belief_prior_loss": 0.0,
+            "message_recovery_loss": 0.0,
             "node_attack_f1": 0.0,
-            "node_reputation_prior_mean": 0.0,
-            "node_reputation_posterior_mean": 0.0,
-            "node_reputation_attacked_mean": 0.0,
-            "node_reputation_clean_mean": 0.0,
-            "node_reputation_gap": 0.0,
-            "node_evidence_abs_mean": 0.0,
-            "node_evidence_weight_mean": 0.0,
-            "preliminary_edge_attack_mean": 0.0,
-            "kept_malicious_ratio": 0.0,
-            "dropped_malicious_ratio": 0.0,
-            "malicious_keep_ratio": 0.0,
-            "clean_keep_ratio": 0.0,
+            "malicious_f1": 0.0,
             "clean_message_keep_ratio": 0.0,
-            "online_availability_mean": 0.0,
-            "online_self_attention_mean": 0.0,
-            "online_clean_message_availability": 0.0,
-            "online_attacked_node_availability": 0.0,
-            "online_recoverable_link_availability": 0.0,
-            "online_recoverable_link_recovery_weight": 0.0,
-            "online_edge_posterior_attacked_mean": 0.0,
-            "online_edge_posterior_clean_mean": 0.0,
-            "online_edge_posterior_gap": 0.0,
+            "malicious_keep_ratio": 0.0,
             "attacked_node_message_leakage_ratio": 0.0,
             "recoverable_link_keep_ratio": 0.0,
-            "good_recovery_keep_ratio": 0.0,
-            "bad_recovery_keep_ratio": 0.0,
-            "quality_weighted_harmful_keep_ratio": 0.0,
-            "routing_constraint_loss": 0.0,
-            "useful_message_keep_ratio": 0.0,
-            "harmful_message_leakage_ratio": 0.0,
-            "useful_keep_violation": 0.0,
-            "harmful_leak_violation": 0.0,
-            "kept_utility_target_mean": 0.0,
-            "dropped_utility_target_mean": 0.0,
-            "useful_keep_ratio": 0.0,
-            "useless_keep_ratio": 0.0,
-            "consistency_score_mean": 0.0,
-            "consistency_score_mal": 0.0,
-            "consistency_score_clean": 0.0,
-            "consistency_malicious_gap": 0.0,
-            "node_attack_rate": 0.0,
-            "edge_attack_rate": 0.0,
-            "node_keep_mean": 0.0,
-            "edge_keep_mean": 0.0,
-            "attacked_node_keep_ratio": 0.0,
-            "attacked_edge_keep_ratio": 0.0,
-            "dynamic_k_mean": 0.0,
-            "dynamic_budget_mean": 0.0,
-            "topk_budget_loss": 0.0,
-            "receiver_threshold_mean": 0.0,
-            "receiver_clean_threshold_mean": 0.0,
-            "receiver_recovery_threshold_mean": 0.0,
-            "receiver_keep_rate": 0.0,
-            "receiver_clean_keep_rate": 0.0,
-            "receiver_recovery_keep_rate": 0.0,
-            "receiver_threshold_candidate_count": 0.0,
-            "receiver_threshold_under_topk_rate": 0.0,
-            "receiver_topk_mask_agreement": 0.0,
-            "receiver_topk_selected_count": 0.0,
-            "receiver_topk_keep_rate": 0.0,
-            "receiver_threshold_loss": 0.0,
-            "receiver_gate_supervision_loss": 0.0,
-            "message_recovery_loss": 0.0,
-            "message_recovery_raw": 0.0,
-            "recovery_confidence_mean": 0.0,
             "recovery_active_ratio": 0.0,
             "recovered_drop_ratio": 0.0,
+            "comm_valid_neighbors": 0.0,
+            "comm_kept_neighbors": 0.0,
+            "node_attack_rate": 0.0,
+            "edge_attack_rate": 0.0,
             "comm_strength": 0.0,
             "trust_strength": 0.0,
-            "comm_enabled": 0.0,
-            "residual_gate_mean": 0.0,
-            "residual_gate_max": 0.0,
-            "residual_comm_ratio": 0.0,
         }
 
         for _ in range(self.ppo_epoch):
@@ -381,121 +294,46 @@ class R_VITA:
                     debug,
                 ) = self.ppo_update(sample, update_actor)
 
-                train_info["value_loss"] += float(value_loss.item())
-                train_info["policy_loss"] += float(policy_loss.item())
-                train_info["dist_entropy"] += float(dist_entropy.item())
-                train_info["actor_grad_norm"] += float(actor_grad_norm)
-                train_info["critic_grad_norm"] += float(critic_grad_norm)
-                train_info["ratio"] += float(imp_weights.mean().item())
-                train_info["kl"] += float(kl_loss.item())
-                train_info["trust_loss"] += float(trust_loss.item())
-                train_info["vib_consistency_loss"] += float(vib_consistency_loss.item())
-                train_info["belief_prior_loss"] += float(belief_prior_loss.item())
-                train_info["kl_raw"] += float(debug.get("kl_raw", 0.0))
-                train_info["vib_consistency_raw"] += float(debug.get("vib_consistency_raw", 0.0))
-                train_info["belief_error"] += float(debug.get("belief_error", 0.0))
-                train_info["belief_self_conf"] += float(debug.get("belief_self_conf", 0.0))
-                train_info["belief_comm_conf"] += float(debug.get("belief_comm_conf", 0.0))
-                train_info["reliable_evidence_mass"] += float(debug.get("reliable_evidence_mass", 0.0))
-                train_info["route_w_self"] += float(debug.get("route_w_self", 0.0))
-                train_info["route_w_social"] += float(debug.get("route_w_social", 0.0))
-                train_info["route_w_prior"] += float(debug.get("route_w_prior", 0.0))
-                train_info["trust_score_mean"] += float(debug.get("trust_score_mean", 0.0))
-                train_info["trust_score_p10"] += float(debug.get("trust_score_p10", 0.0))
-                train_info["trust_score_p50"] += float(debug.get("trust_score_p50", 0.0))
-                train_info["trust_score_p90"] += float(debug.get("trust_score_p90", 0.0))
-                train_info["trust_gate_ratio"] += float(debug.get("trust_gate_ratio", 0.0))
-                train_info["comm_valid_neighbors"] += float(debug.get("comm_valid_neighbors", 0.0))
-                train_info["comm_kept_neighbors"] += float(debug.get("comm_kept_neighbors", 0.0))
-                train_info["comm_malicious_ratio"] += float(debug.get("comm_malicious_ratio", 0.0))
-                train_info["trust_malicious_gap"] += float(debug.get("trust_malicious_gap", 0.0))
-                train_info["malicious_acc"] += float(debug.get("malicious_acc", 0.0))
-                train_info["malicious_precision"] += float(debug.get("malicious_precision", 0.0))
-                train_info["malicious_recall"] += float(debug.get("malicious_recall", 0.0))
-                train_info["malicious_f1"] += float(debug.get("malicious_f1", 0.0))
-                train_info["malicious_pred_pos_rate"] += float(debug.get("malicious_pred_pos_rate", 0.0))
-                train_info["malicious_target_pos_rate"] += float(debug.get("malicious_target_pos_rate", 0.0))
-                train_info["node_attack_acc"] += float(debug.get("node_attack_acc", 0.0))
-                train_info["node_attack_precision"] += float(debug.get("node_attack_precision", 0.0))
-                train_info["node_attack_recall"] += float(debug.get("node_attack_recall", 0.0))
-                train_info["node_attack_f1"] += float(debug.get("node_attack_f1", 0.0))
-                train_info["node_reputation_prior_mean"] += float(debug.get("node_reputation_prior_mean", 0.0))
-                train_info["node_reputation_posterior_mean"] += float(debug.get("node_reputation_posterior_mean", 0.0))
-                train_info["node_reputation_attacked_mean"] += float(debug.get("node_reputation_attacked_mean", 0.0))
-                train_info["node_reputation_clean_mean"] += float(debug.get("node_reputation_clean_mean", 0.0))
-                train_info["node_reputation_gap"] += float(debug.get("node_reputation_gap", 0.0))
-                train_info["node_evidence_abs_mean"] += float(debug.get("node_evidence_abs_mean", 0.0))
-                train_info["node_evidence_weight_mean"] += float(debug.get("node_evidence_weight_mean", 0.0))
-                train_info["preliminary_edge_attack_mean"] += float(debug.get("preliminary_edge_attack_mean", 0.0))
-                train_info["kept_malicious_ratio"] += float(debug.get("kept_malicious_ratio", 0.0))
-                train_info["dropped_malicious_ratio"] += float(debug.get("dropped_malicious_ratio", 0.0))
-                train_info["malicious_keep_ratio"] += float(debug.get("malicious_keep_ratio", 0.0))
-                train_info["clean_keep_ratio"] += float(debug.get("clean_keep_ratio", 0.0))
-                train_info["clean_message_keep_ratio"] += float(debug.get("clean_message_keep_ratio", 0.0))
-                train_info["online_availability_mean"] += float(debug.get("online_availability_mean", 0.0))
-                train_info["online_self_attention_mean"] += float(debug.get("online_self_attention_mean", 0.0))
-                train_info["online_clean_message_availability"] += float(debug.get("online_clean_message_availability", 0.0))
-                train_info["online_attacked_node_availability"] += float(debug.get("online_attacked_node_availability", 0.0))
-                train_info["online_recoverable_link_availability"] += float(debug.get("online_recoverable_link_availability", 0.0))
-                train_info["online_recoverable_link_recovery_weight"] += float(debug.get("online_recoverable_link_recovery_weight", 0.0))
-                train_info["online_edge_posterior_attacked_mean"] += float(debug.get("online_edge_posterior_attacked_mean", 0.0))
-                train_info["online_edge_posterior_clean_mean"] += float(debug.get("online_edge_posterior_clean_mean", 0.0))
-                train_info["online_edge_posterior_gap"] += float(debug.get("online_edge_posterior_gap", 0.0))
-                train_info["attacked_node_message_leakage_ratio"] += float(debug.get("attacked_node_message_leakage_ratio", 0.0))
-                train_info["recoverable_link_keep_ratio"] += float(debug.get("recoverable_link_keep_ratio", 0.0))
-                train_info["good_recovery_keep_ratio"] += float(debug.get("good_recovery_keep_ratio", 0.0))
-                train_info["bad_recovery_keep_ratio"] += float(debug.get("bad_recovery_keep_ratio", 0.0))
-                train_info["quality_weighted_harmful_keep_ratio"] += float(debug.get("quality_weighted_harmful_keep_ratio", 0.0))
-                train_info["routing_constraint_loss"] += float(debug.get("routing_constraint_loss", 0.0))
-                train_info["useful_message_keep_ratio"] += float(debug.get("useful_message_keep_ratio", 0.0))
-                train_info["harmful_message_leakage_ratio"] += float(debug.get("harmful_message_leakage_ratio", 0.0))
-                train_info["useful_keep_violation"] += float(debug.get("useful_keep_violation", 0.0))
-                train_info["harmful_leak_violation"] += float(debug.get("harmful_leak_violation", 0.0))
-                train_info["kept_utility_target_mean"] += float(debug.get("kept_utility_target_mean", 0.0))
-                train_info["dropped_utility_target_mean"] += float(debug.get("dropped_utility_target_mean", 0.0))
-                train_info["useful_keep_ratio"] += float(debug.get("useful_keep_ratio", 0.0))
-                train_info["useless_keep_ratio"] += float(debug.get("useless_keep_ratio", 0.0))
-                train_info["consistency_score_mean"] += float(debug.get("consistency_score_mean", 0.0))
-                train_info["consistency_score_mal"] += float(debug.get("consistency_score_mal", 0.0))
-                train_info["consistency_score_clean"] += float(debug.get("consistency_score_clean", 0.0))
-                train_info["consistency_malicious_gap"] += float(debug.get("consistency_malicious_gap", 0.0))
-                train_info["node_attack_rate"] += float(debug.get("node_attack_rate", 0.0))
-                train_info["edge_attack_rate"] += float(debug.get("edge_attack_rate", 0.0))
-                train_info["node_keep_mean"] += float(debug.get("node_keep_mean", 0.0))
-                train_info["edge_keep_mean"] += float(debug.get("edge_keep_mean", 0.0))
-                train_info["attacked_node_keep_ratio"] += float(debug.get("attacked_node_keep_ratio", 0.0))
-                train_info["attacked_edge_keep_ratio"] += float(debug.get("attacked_edge_keep_ratio", 0.0))
-                train_info["dynamic_k_mean"] += float(debug.get("dynamic_k_mean", 0.0))
-                train_info["dynamic_budget_mean"] += float(debug.get("dynamic_budget_mean", 0.0))
-                train_info["topk_budget_loss"] += float(debug.get("topk_budget_loss", 0.0))
-                train_info["receiver_threshold_mean"] += float(debug.get("receiver_threshold_mean", 0.0))
-                train_info["receiver_clean_threshold_mean"] += float(debug.get("receiver_clean_threshold_mean", 0.0))
-                train_info["receiver_recovery_threshold_mean"] += float(debug.get("receiver_recovery_threshold_mean", 0.0))
-                train_info["receiver_keep_rate"] += float(debug.get("receiver_keep_rate", 0.0))
-                train_info["receiver_clean_keep_rate"] += float(debug.get("receiver_clean_keep_rate", 0.0))
-                train_info["receiver_recovery_keep_rate"] += float(debug.get("receiver_recovery_keep_rate", 0.0))
-                train_info["receiver_threshold_candidate_count"] += float(debug.get("receiver_threshold_candidate_count", 0.0))
-                train_info["receiver_threshold_under_topk_rate"] += float(debug.get("receiver_threshold_under_topk_rate", 0.0))
-                train_info["receiver_topk_mask_agreement"] += float(debug.get("receiver_topk_mask_agreement", 0.0))
-                train_info["receiver_topk_selected_count"] += float(debug.get("receiver_topk_selected_count", 0.0))
-                train_info["receiver_topk_keep_rate"] += float(debug.get("receiver_topk_keep_rate", 0.0))
-                train_info["receiver_threshold_loss"] += float(debug.get("receiver_threshold_loss", 0.0))
-                train_info["receiver_gate_supervision_loss"] += float(debug.get("receiver_gate_supervision_loss", 0.0))
-                train_info["message_recovery_loss"] += float(debug.get("message_recovery_loss", 0.0))
-                train_info["message_recovery_raw"] += float(debug.get("message_recovery_raw", 0.0))
-                train_info["recovery_confidence_mean"] += float(debug.get("recovery_confidence_mean", 0.0))
-                train_info["recovery_active_ratio"] += float(debug.get("recovery_active_ratio", 0.0))
-                train_info["recovered_drop_ratio"] += float(debug.get("recovered_drop_ratio", 0.0))
-                train_info["comm_strength"] += float(debug.get("comm_strength", 0.0))
-                train_info["trust_strength"] += float(debug.get("trust_strength", 0.0))
-                train_info["comm_enabled"] += float(debug.get("comm_enabled", 0.0))
-                train_info["residual_gate_mean"] += float(debug.get("residual_gate_mean", 0.0))
-                train_info["residual_gate_max"] += float(debug.get("residual_gate_max", 0.0))
-                train_info["residual_comm_ratio"] += float(debug.get("residual_comm_ratio", 0.0))
+                update_metrics = {
+                    **debug,
+                    "value_loss": value_loss,
+                    "policy_loss": policy_loss,
+                    "dist_entropy": dist_entropy,
+                    "actor_grad_norm": actor_grad_norm,
+                    "critic_grad_norm": critic_grad_norm,
+                    "ratio": imp_weights.mean(),
+                    "kl": kl_loss,
+                    "trust_loss": trust_loss,
+                    "vib_consistency_loss": vib_consistency_loss,
+                    "belief_prior_loss": belief_prior_loss,
+                }
+                metric_names = tuple(
+                    name for name in train_info if name in update_metrics
+                )
+                metric_values = torch.stack(
+                    [
+                        (
+                            update_metrics[name].detach()
+                            if isinstance(update_metrics[name], torch.Tensor)
+                            else torch.as_tensor(
+                                update_metrics[name],
+                                device=self.device,
+                                dtype=torch.float32,
+                            )
+                        ).reshape(-1).mean()
+                        for name in metric_names
+                    ]
+                ).cpu().tolist()
+                update_metrics = dict(zip(metric_names, metric_values))
+                for name in train_info:
+                    value = update_metrics.get(name)
+                    if value is None:
+                        continue
+                    train_info[name] += float(value)
 
         num_updates = self.ppo_epoch * self.num_mini_batch
-        for k in train_info.keys():
-            train_info[k] /= float(max(1, num_updates))
+        for name in train_info:
+            train_info[name] /= float(max(1, num_updates))
         return train_info
 
     def prep_training(self):

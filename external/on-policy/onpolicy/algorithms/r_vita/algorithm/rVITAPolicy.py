@@ -55,6 +55,8 @@ def _scalar_metric(value: torch.Tensor | float | int, *, device: Optional[torch.
     tensor = value if isinstance(value, torch.Tensor) else torch.as_tensor(value, device=device)
     if tensor.numel() == 0:
         return torch.zeros((), device=device or tensor.device, dtype=tensor.dtype if tensor.is_floating_point() else torch.float32)
+    if not tensor.is_floating_point() and not tensor.is_complex():
+        tensor = tensor.to(dtype=torch.float32)
     return tensor.reshape(-1).mean()
 
 
@@ -890,90 +892,24 @@ class R_VITAPolicy:
         trust_list = []
         vib_consistency_list = []
         belief_prior_list = []
-        kl_raw_list = []
-        vib_consistency_raw_list = []
-        belief_error_list = []
-        belief_self_conf_list = []
-        belief_comm_conf_list = []
-        reliable_evidence_mass_list = []
-        route_w_self_list = []
-        route_w_social_list = []
-        route_w_prior_list = []
-        trust_mean_list = []
-        trust_gate_ratio_list = []
-        comm_valid_neighbors_list = []
-        comm_kept_neighbors_list = []
-        node_attack_rate_list = []
-        edge_attack_rate_list = []
-        comm_malicious_ratio_list = []
-        trust_malicious_gap_list = []
-        malicious_acc_list = []
-        malicious_precision_list = []
-        malicious_recall_list = []
-        malicious_f1_list = []
-        malicious_pred_pos_rate_list = []
-        malicious_target_pos_rate_list = []
-        node_attack_acc_list = []
-        node_attack_precision_list = []
-        node_attack_recall_list = []
-        node_attack_f1_list = []
-        node_reputation_prior_mean_list = []
-        node_reputation_posterior_mean_list = []
-        node_reputation_attacked_mean_list = []
-        node_reputation_clean_mean_list = []
-        node_reputation_gap_list = []
-        node_evidence_abs_mean_list = []
-        node_evidence_weight_mean_list = []
-        preliminary_edge_attack_mean_list = []
-        kept_malicious_ratio_list = []
-        dropped_malicious_ratio_list = []
-        malicious_keep_ratio_list = []
-        clean_keep_ratio_list = []
-        clean_message_keep_ratio_list = []
-        online_availability_mean_list = []
-        online_self_attention_mean_list = []
-        online_clean_message_availability_list = []
-        online_attacked_node_availability_list = []
-        online_recoverable_link_availability_list = []
-        online_recoverable_link_recovery_weight_list = []
-        online_edge_posterior_attacked_mean_list = []
-        online_edge_posterior_clean_mean_list = []
-        online_edge_posterior_gap_list = []
-        attacked_node_message_leakage_ratio_list = []
-        recoverable_link_keep_ratio_list = []
-        good_recovery_keep_ratio_list = []
-        bad_recovery_keep_ratio_list = []
-        quality_weighted_harmful_keep_ratio_list = []
-        routing_constraint_loss_list = []
-        useful_message_keep_ratio_list = []
-        harmful_message_leakage_ratio_list = []
-        useful_keep_violation_list = []
-        harmful_leak_violation_list = []
-        attacked_node_keep_ratio_list = []
-        attacked_edge_keep_ratio_list = []
-        receiver_threshold_mean_list = []
-        receiver_clean_threshold_mean_list = []
-        receiver_recovery_threshold_mean_list = []
-        receiver_keep_rate_list = []
-        receiver_clean_keep_rate_list = []
-        receiver_recovery_keep_rate_list = []
-        receiver_threshold_candidate_count_list = []
-        receiver_threshold_under_topk_rate_list = []
-        receiver_topk_mask_agreement_list = []
-        receiver_topk_selected_count_list = []
-        receiver_topk_keep_rate_list = []
-        receiver_threshold_loss_list = []
-        receiver_gate_supervision_loss_list = []
-        message_recovery_loss_list = []
-        message_recovery_raw_list = []
-        recovery_confidence_mean_list = []
-        recovery_active_ratio_list = []
-        recovered_drop_ratio_list = []
-        node_keep_mean_list = []
-        edge_keep_mean_list = []
-        comm_strength = None
-        comm_enabled = None
-        trust_strength = None
+        core_metric_names = (
+            "message_recovery_loss",
+            "node_attack_f1",
+            "malicious_f1",
+            "clean_message_keep_ratio",
+            "malicious_keep_ratio",
+            "attacked_node_message_leakage_ratio",
+            "recoverable_link_keep_ratio",
+            "recovery_active_ratio",
+            "recovered_drop_ratio",
+            "comm_valid_neighbors",
+            "comm_kept_neighbors",
+            "node_attack_rate",
+            "edge_attack_rate",
+            "comm_strength",
+            "trust_strength",
+        )
+        core_metric_lists = {name: [] for name in core_metric_names}
 
         rnn_actor = rnn_states_actor[:, 0]
         rnn_critic = rnn_states_critic[:, 0]
@@ -1008,95 +944,26 @@ class R_VITAPolicy:
             log_probs_list.append(eval_out["log_probs"])
             entropy_list.append(eval_out["entropy"])
             values_list.append(eval_out["values"])
-            kl_list.append(_scalar_metric(eval_out["kl_loss"], device=self.device))
-            trust_list.append(_scalar_metric(eval_out["trust_loss"], device=self.device))
-            vib_consistency_list.append(_scalar_metric(eval_out["vib_consistency_loss"], device=self.device))
-            belief_prior_list.append(_scalar_metric(eval_out["belief_prior_loss"], device=self.device))
-            kl_raw_list.append(_scalar_metric(eval_out["kl_raw"], device=self.device))
-            vib_consistency_raw_list.append(_scalar_metric(eval_out["vib_consistency_raw"], device=self.device))
-            belief_error_list.append(_scalar_metric(eval_out["belief_error"], device=self.device))
-            belief_self_conf_list.append(_scalar_metric(eval_out["belief_self_conf"], device=self.device))
-            belief_comm_conf_list.append(_scalar_metric(eval_out["belief_comm_conf"], device=self.device))
-            reliable_evidence_mass_list.append(_scalar_metric(eval_out["reliable_evidence_mass"], device=self.device))
-            route_w_self_list.append(_scalar_metric(eval_out["route_w_self"], device=self.device))
-            route_w_social_list.append(_scalar_metric(eval_out["route_w_social"], device=self.device))
-            route_w_prior_list.append(_scalar_metric(eval_out["route_w_prior"], device=self.device))
-            trust_mean_list.append(_scalar_metric(eval_out["trust_score_mean"], device=self.device))
-            trust_gate_ratio_list.append(_scalar_metric(eval_out["trust_gate_ratio"], device=self.device))
-            comm_valid_neighbors_list.append(_scalar_metric(eval_out["comm_valid_neighbors"], device=self.device))
-            comm_kept_neighbors_list.append(_scalar_metric(eval_out["comm_kept_neighbors"], device=self.device))
-            node_attack_rate_list.append(_scalar_metric(eval_out["node_attack_rate"], device=self.device))
-            edge_attack_rate_list.append(_scalar_metric(eval_out["edge_attack_rate"], device=self.device))
-            comm_malicious_ratio_list.append(_scalar_metric(eval_out["comm_malicious_ratio"], device=self.device))
-            trust_malicious_gap_list.append(_scalar_metric(eval_out["trust_malicious_gap"], device=self.device))
-            malicious_acc_list.append(_scalar_metric(eval_out["malicious_acc"], device=self.device))
-            malicious_precision_list.append(_scalar_metric(eval_out["malicious_precision"], device=self.device))
-            malicious_recall_list.append(_scalar_metric(eval_out["malicious_recall"], device=self.device))
-            malicious_f1_list.append(_scalar_metric(eval_out["malicious_f1"], device=self.device))
-            malicious_pred_pos_rate_list.append(_scalar_metric(eval_out["malicious_pred_pos_rate"], device=self.device))
-            malicious_target_pos_rate_list.append(_scalar_metric(eval_out["malicious_target_pos_rate"], device=self.device))
-            node_attack_acc_list.append(_scalar_metric(eval_out["node_attack_acc"], device=self.device))
-            node_attack_precision_list.append(_scalar_metric(eval_out["node_attack_precision"], device=self.device))
-            node_attack_recall_list.append(_scalar_metric(eval_out["node_attack_recall"], device=self.device))
-            node_attack_f1_list.append(_scalar_metric(eval_out["node_attack_f1"], device=self.device))
-            node_reputation_prior_mean_list.append(_scalar_metric(eval_out["node_reputation_prior_mean"], device=self.device))
-            node_reputation_posterior_mean_list.append(_scalar_metric(eval_out["node_reputation_posterior_mean"], device=self.device))
-            node_reputation_attacked_mean_list.append(_scalar_metric(eval_out["node_reputation_attacked_mean"], device=self.device))
-            node_reputation_clean_mean_list.append(_scalar_metric(eval_out["node_reputation_clean_mean"], device=self.device))
-            node_reputation_gap_list.append(_scalar_metric(eval_out["node_reputation_gap"], device=self.device))
-            node_evidence_abs_mean_list.append(_scalar_metric(eval_out["node_evidence_abs_mean"], device=self.device))
-            node_evidence_weight_mean_list.append(_scalar_metric(eval_out["node_evidence_weight_mean"], device=self.device))
-            preliminary_edge_attack_mean_list.append(_scalar_metric(eval_out["preliminary_edge_attack_mean"], device=self.device))
-            kept_malicious_ratio_list.append(_scalar_metric(eval_out["kept_malicious_ratio"], device=self.device))
-            dropped_malicious_ratio_list.append(_scalar_metric(eval_out["dropped_malicious_ratio"], device=self.device))
-            malicious_keep_ratio_list.append(_scalar_metric(eval_out["malicious_keep_ratio"], device=self.device))
-            clean_keep_ratio_list.append(_scalar_metric(eval_out["clean_keep_ratio"], device=self.device))
-            clean_message_keep_ratio_list.append(_scalar_metric(eval_out["clean_message_keep_ratio"], device=self.device))
-            online_availability_mean_list.append(_scalar_metric(eval_out["online_availability_mean"], device=self.device))
-            online_self_attention_mean_list.append(_scalar_metric(eval_out["online_self_attention_mean"], device=self.device))
-            online_clean_message_availability_list.append(_scalar_metric(eval_out["online_clean_message_availability"], device=self.device))
-            online_attacked_node_availability_list.append(_scalar_metric(eval_out["online_attacked_node_availability"], device=self.device))
-            online_recoverable_link_availability_list.append(_scalar_metric(eval_out["online_recoverable_link_availability"], device=self.device))
-            online_recoverable_link_recovery_weight_list.append(_scalar_metric(eval_out["online_recoverable_link_recovery_weight"], device=self.device))
-            online_edge_posterior_attacked_mean_list.append(_scalar_metric(eval_out["online_edge_posterior_attacked_mean"], device=self.device))
-            online_edge_posterior_clean_mean_list.append(_scalar_metric(eval_out["online_edge_posterior_clean_mean"], device=self.device))
-            online_edge_posterior_gap_list.append(_scalar_metric(eval_out["online_edge_posterior_gap"], device=self.device))
-            attacked_node_message_leakage_ratio_list.append(_scalar_metric(eval_out["attacked_node_message_leakage_ratio"], device=self.device))
-            recoverable_link_keep_ratio_list.append(_scalar_metric(eval_out["recoverable_link_keep_ratio"], device=self.device))
-            good_recovery_keep_ratio_list.append(_scalar_metric(eval_out["good_recovery_keep_ratio"], device=self.device))
-            bad_recovery_keep_ratio_list.append(_scalar_metric(eval_out["bad_recovery_keep_ratio"], device=self.device))
-            quality_weighted_harmful_keep_ratio_list.append(_scalar_metric(eval_out["quality_weighted_harmful_keep_ratio"], device=self.device))
-            routing_constraint_loss_list.append(_scalar_metric(eval_out["routing_constraint_loss"], device=self.device))
-            useful_message_keep_ratio_list.append(_scalar_metric(eval_out["useful_message_keep_ratio"], device=self.device))
-            harmful_message_leakage_ratio_list.append(_scalar_metric(eval_out["harmful_message_leakage_ratio"], device=self.device))
-            useful_keep_violation_list.append(_scalar_metric(eval_out["useful_keep_violation"], device=self.device))
-            harmful_leak_violation_list.append(_scalar_metric(eval_out["harmful_leak_violation"], device=self.device))
-            attacked_node_keep_ratio_list.append(_scalar_metric(eval_out["attacked_node_keep_ratio"], device=self.device))
-            attacked_edge_keep_ratio_list.append(_scalar_metric(eval_out["attacked_edge_keep_ratio"], device=self.device))
-            receiver_threshold_mean_list.append(_scalar_metric(eval_out["receiver_threshold_mean"], device=self.device))
-            receiver_clean_threshold_mean_list.append(_scalar_metric(eval_out["receiver_clean_threshold_mean"], device=self.device))
-            receiver_recovery_threshold_mean_list.append(_scalar_metric(eval_out["receiver_recovery_threshold_mean"], device=self.device))
-            receiver_keep_rate_list.append(_scalar_metric(eval_out["receiver_keep_rate"], device=self.device))
-            receiver_clean_keep_rate_list.append(_scalar_metric(eval_out["receiver_clean_keep_rate"], device=self.device))
-            receiver_recovery_keep_rate_list.append(_scalar_metric(eval_out["receiver_recovery_keep_rate"], device=self.device))
-            receiver_threshold_candidate_count_list.append(_scalar_metric(eval_out["receiver_threshold_candidate_count"], device=self.device))
-            receiver_threshold_under_topk_rate_list.append(_scalar_metric(eval_out["receiver_threshold_under_topk_rate"], device=self.device))
-            receiver_topk_mask_agreement_list.append(_scalar_metric(eval_out["receiver_topk_mask_agreement"], device=self.device))
-            receiver_topk_selected_count_list.append(_scalar_metric(eval_out["receiver_topk_selected_count"], device=self.device))
-            receiver_topk_keep_rate_list.append(_scalar_metric(eval_out["receiver_topk_keep_rate"], device=self.device))
-            receiver_threshold_loss_list.append(_scalar_metric(eval_out["receiver_threshold_loss"], device=self.device))
-            receiver_gate_supervision_loss_list.append(_scalar_metric(eval_out["receiver_gate_supervision_loss"], device=self.device))
-            message_recovery_loss_list.append(_scalar_metric(eval_out["message_recovery_loss"], device=self.device))
-            message_recovery_raw_list.append(_scalar_metric(eval_out["message_recovery_raw"], device=self.device))
-            recovery_confidence_mean_list.append(_scalar_metric(eval_out["recovery_confidence_mean"], device=self.device))
-            recovery_active_ratio_list.append(_scalar_metric(eval_out["recovery_active_ratio"], device=self.device))
-            recovered_drop_ratio_list.append(_scalar_metric(eval_out["recovered_drop_ratio"], device=self.device))
-            node_keep_mean_list.append(_scalar_metric(eval_out["node_keep_mean"], device=self.device))
-            edge_keep_mean_list.append(_scalar_metric(eval_out["edge_keep_mean"], device=self.device))
-            if comm_strength is None:
-                comm_strength = _scalar_metric(eval_out["comm_strength"], device=self.device)
-                comm_enabled = _scalar_metric(eval_out["comm_enabled"], device=self.device)
-                trust_strength = _scalar_metric(eval_out["trust_strength"], device=self.device)
+            kl_list.append(
+                _scalar_metric(eval_out["kl_loss"], device=self.device)
+            )
+            trust_list.append(
+                _scalar_metric(eval_out["trust_loss"], device=self.device)
+            )
+            vib_consistency_list.append(
+                _scalar_metric(
+                    eval_out["vib_consistency_loss"], device=self.device
+                )
+            )
+            belief_prior_list.append(
+                _scalar_metric(
+                    eval_out["belief_prior_loss"], device=self.device
+                )
+            )
+            for name in core_metric_names:
+                core_metric_lists[name].append(
+                    _scalar_metric(eval_out[name], device=self.device)
+                )
             rnn_actor = eval_out["next_actor_state"]
             rnn_critic = eval_out["next_critic_state"]
 
@@ -1105,218 +972,32 @@ class R_VITAPolicy:
         values = torch.stack(values_list, dim=0).reshape(T * N, -1)
         kl_loss = torch.stack(kl_list, dim=0).mean()
         trust_loss = torch.stack(trust_list, dim=0).mean()
-        vib_consistency_loss = torch.stack(vib_consistency_list, dim=0).mean()
+        vib_consistency_loss = torch.stack(
+            vib_consistency_list, dim=0
+        ).mean()
         belief_prior_loss = torch.stack(belief_prior_list, dim=0).mean()
-        kl_raw = torch.stack(kl_raw_list, dim=0).mean()
-        vib_consistency_raw = torch.stack(vib_consistency_raw_list, dim=0).mean()
-        belief_error = torch.stack(belief_error_list, dim=0).mean()
-        belief_self_conf = torch.stack(belief_self_conf_list, dim=0).mean()
-        belief_comm_conf = torch.stack(belief_comm_conf_list, dim=0).mean()
-        reliable_evidence_mass = torch.stack(reliable_evidence_mass_list, dim=0).mean()
-        route_w_self = torch.stack(route_w_self_list, dim=0).mean()
-        route_w_social = torch.stack(route_w_social_list, dim=0).mean()
-        route_w_prior = torch.stack(route_w_prior_list, dim=0).mean()
-        trust_score_mean = torch.stack(trust_mean_list, dim=0).mean()
-        trust_score_p10 = torch.zeros((), device=self.device)
-        trust_score_p50 = torch.zeros((), device=self.device)
-        trust_score_p90 = torch.zeros((), device=self.device)
-        trust_gate_ratio = torch.stack(trust_gate_ratio_list, dim=0).mean()
-        comm_valid_neighbors = torch.stack(comm_valid_neighbors_list, dim=0).mean() if comm_valid_neighbors_list else torch.zeros((), device=self.device)
-        comm_kept_neighbors = torch.stack(comm_kept_neighbors_list, dim=0).mean() if comm_kept_neighbors_list else torch.zeros((), device=self.device)
-        comm_malicious_ratio = torch.stack(comm_malicious_ratio_list, dim=0).mean() if comm_malicious_ratio_list else torch.zeros((), device=self.device)
-        trust_malicious_gap = torch.stack(trust_malicious_gap_list, dim=0).mean() if trust_malicious_gap_list else torch.zeros((), device=self.device)
-        malicious_acc = torch.stack(malicious_acc_list, dim=0).mean() if malicious_acc_list else torch.zeros((), device=self.device)
-        malicious_precision = torch.stack(malicious_precision_list, dim=0).mean() if malicious_precision_list else torch.zeros((), device=self.device)
-        malicious_recall = torch.stack(malicious_recall_list, dim=0).mean() if malicious_recall_list else torch.zeros((), device=self.device)
-        malicious_f1 = torch.stack(malicious_f1_list, dim=0).mean() if malicious_f1_list else torch.zeros((), device=self.device)
-        malicious_pred_pos_rate = torch.stack(malicious_pred_pos_rate_list, dim=0).mean() if malicious_pred_pos_rate_list else torch.zeros((), device=self.device)
-        malicious_target_pos_rate = torch.stack(malicious_target_pos_rate_list, dim=0).mean() if malicious_target_pos_rate_list else torch.zeros((), device=self.device)
-        node_attack_acc = torch.stack(node_attack_acc_list, dim=0).mean() if node_attack_acc_list else torch.zeros((), device=self.device)
-        node_attack_precision = torch.stack(node_attack_precision_list, dim=0).mean() if node_attack_precision_list else torch.zeros((), device=self.device)
-        node_attack_recall = torch.stack(node_attack_recall_list, dim=0).mean() if node_attack_recall_list else torch.zeros((), device=self.device)
-        node_attack_f1 = torch.stack(node_attack_f1_list, dim=0).mean() if node_attack_f1_list else torch.zeros((), device=self.device)
-        node_reputation_prior_mean = torch.stack(node_reputation_prior_mean_list, dim=0).mean() if node_reputation_prior_mean_list else torch.zeros((), device=self.device)
-        node_reputation_posterior_mean = torch.stack(node_reputation_posterior_mean_list, dim=0).mean() if node_reputation_posterior_mean_list else torch.zeros((), device=self.device)
-        node_reputation_attacked_mean = torch.stack(node_reputation_attacked_mean_list, dim=0).mean() if node_reputation_attacked_mean_list else torch.zeros((), device=self.device)
-        node_reputation_clean_mean = torch.stack(node_reputation_clean_mean_list, dim=0).mean() if node_reputation_clean_mean_list else torch.zeros((), device=self.device)
-        node_reputation_gap = torch.stack(node_reputation_gap_list, dim=0).mean() if node_reputation_gap_list else torch.zeros((), device=self.device)
-        node_evidence_abs_mean = torch.stack(node_evidence_abs_mean_list, dim=0).mean() if node_evidence_abs_mean_list else torch.zeros((), device=self.device)
-        node_evidence_weight_mean = torch.stack(node_evidence_weight_mean_list, dim=0).mean() if node_evidence_weight_mean_list else torch.zeros((), device=self.device)
-        preliminary_edge_attack_mean = torch.stack(preliminary_edge_attack_mean_list, dim=0).mean() if preliminary_edge_attack_mean_list else torch.zeros((), device=self.device)
-        kept_malicious_ratio = torch.stack(kept_malicious_ratio_list, dim=0).mean() if kept_malicious_ratio_list else torch.zeros((), device=self.device)
-        dropped_malicious_ratio = torch.stack(dropped_malicious_ratio_list, dim=0).mean() if dropped_malicious_ratio_list else torch.zeros((), device=self.device)
-        malicious_keep_ratio = torch.stack(malicious_keep_ratio_list, dim=0).mean() if malicious_keep_ratio_list else torch.zeros((), device=self.device)
-        clean_keep_ratio = torch.stack(clean_keep_ratio_list, dim=0).mean() if clean_keep_ratio_list else torch.zeros((), device=self.device)
-        clean_message_keep_ratio = torch.stack(clean_message_keep_ratio_list, dim=0).mean() if clean_message_keep_ratio_list else torch.zeros((), device=self.device)
-        online_availability_mean = torch.stack(online_availability_mean_list, dim=0).mean() if online_availability_mean_list else torch.zeros((), device=self.device)
-        online_self_attention_mean = torch.stack(online_self_attention_mean_list, dim=0).mean() if online_self_attention_mean_list else torch.zeros((), device=self.device)
-        online_clean_message_availability = torch.stack(online_clean_message_availability_list, dim=0).mean() if online_clean_message_availability_list else torch.zeros((), device=self.device)
-        online_attacked_node_availability = torch.stack(online_attacked_node_availability_list, dim=0).mean() if online_attacked_node_availability_list else torch.zeros((), device=self.device)
-        online_recoverable_link_availability = torch.stack(online_recoverable_link_availability_list, dim=0).mean() if online_recoverable_link_availability_list else torch.zeros((), device=self.device)
-        online_recoverable_link_recovery_weight = torch.stack(online_recoverable_link_recovery_weight_list, dim=0).mean() if online_recoverable_link_recovery_weight_list else torch.zeros((), device=self.device)
-        online_edge_posterior_attacked_mean = torch.stack(online_edge_posterior_attacked_mean_list, dim=0).mean() if online_edge_posterior_attacked_mean_list else torch.zeros((), device=self.device)
-        online_edge_posterior_clean_mean = torch.stack(online_edge_posterior_clean_mean_list, dim=0).mean() if online_edge_posterior_clean_mean_list else torch.zeros((), device=self.device)
-        online_edge_posterior_gap = torch.stack(online_edge_posterior_gap_list, dim=0).mean() if online_edge_posterior_gap_list else torch.zeros((), device=self.device)
-        attacked_node_message_leakage_ratio = torch.stack(attacked_node_message_leakage_ratio_list, dim=0).mean() if attacked_node_message_leakage_ratio_list else torch.zeros((), device=self.device)
-        recoverable_link_keep_ratio = torch.stack(recoverable_link_keep_ratio_list, dim=0).mean() if recoverable_link_keep_ratio_list else torch.zeros((), device=self.device)
-        good_recovery_keep_ratio = torch.stack(good_recovery_keep_ratio_list, dim=0).mean() if good_recovery_keep_ratio_list else torch.zeros((), device=self.device)
-        bad_recovery_keep_ratio = torch.stack(bad_recovery_keep_ratio_list, dim=0).mean() if bad_recovery_keep_ratio_list else torch.zeros((), device=self.device)
-        quality_weighted_harmful_keep_ratio = torch.stack(quality_weighted_harmful_keep_ratio_list, dim=0).mean() if quality_weighted_harmful_keep_ratio_list else torch.zeros((), device=self.device)
-        routing_constraint_loss = torch.stack(routing_constraint_loss_list, dim=0).mean() if routing_constraint_loss_list else torch.zeros((), device=self.device)
-        useful_message_keep_ratio = torch.stack(useful_message_keep_ratio_list, dim=0).mean() if useful_message_keep_ratio_list else torch.zeros((), device=self.device)
-        harmful_message_leakage_ratio = torch.stack(harmful_message_leakage_ratio_list, dim=0).mean() if harmful_message_leakage_ratio_list else torch.zeros((), device=self.device)
-        useful_keep_violation = torch.stack(useful_keep_violation_list, dim=0).mean() if useful_keep_violation_list else torch.zeros((), device=self.device)
-        harmful_leak_violation = torch.stack(harmful_leak_violation_list, dim=0).mean() if harmful_leak_violation_list else torch.zeros((), device=self.device)
-        kept_utility_target_mean = torch.zeros((), device=self.device)
-        dropped_utility_target_mean = torch.zeros((), device=self.device)
-        useful_keep_ratio = torch.zeros((), device=self.device)
-        useless_keep_ratio = torch.zeros((), device=self.device)
-        consistency_score_mean = torch.zeros((), device=self.device)
-        consistency_score_mal = torch.zeros((), device=self.device)
-        consistency_score_clean = torch.zeros((), device=self.device)
-        consistency_malicious_gap = torch.zeros((), device=self.device)
-        node_attack_rate = torch.stack(node_attack_rate_list, dim=0).mean() if node_attack_rate_list else torch.zeros((), device=self.device)
-        edge_attack_rate = torch.stack(edge_attack_rate_list, dim=0).mean() if edge_attack_rate_list else torch.zeros((), device=self.device)
-        node_keep_mean = torch.stack(node_keep_mean_list, dim=0).mean() if node_keep_mean_list else torch.zeros((), device=self.device)
-        edge_keep_mean = torch.stack(edge_keep_mean_list, dim=0).mean() if edge_keep_mean_list else torch.zeros((), device=self.device)
-        attacked_node_keep_ratio = torch.stack(attacked_node_keep_ratio_list, dim=0).mean() if attacked_node_keep_ratio_list else torch.zeros((), device=self.device)
-        attacked_edge_keep_ratio = torch.stack(attacked_edge_keep_ratio_list, dim=0).mean() if attacked_edge_keep_ratio_list else torch.zeros((), device=self.device)
-        dynamic_k_mean = torch.zeros((), device=self.device)
-        dynamic_budget_mean = torch.zeros((), device=self.device)
-        topk_budget_loss = torch.zeros((), device=self.device)
-        receiver_threshold_mean = torch.stack(receiver_threshold_mean_list, dim=0).mean() if receiver_threshold_mean_list else torch.zeros((), device=self.device)
-        receiver_clean_threshold_mean = torch.stack(receiver_clean_threshold_mean_list, dim=0).mean() if receiver_clean_threshold_mean_list else torch.zeros((), device=self.device)
-        receiver_recovery_threshold_mean = torch.stack(receiver_recovery_threshold_mean_list, dim=0).mean() if receiver_recovery_threshold_mean_list else torch.zeros((), device=self.device)
-        receiver_keep_rate = torch.stack(receiver_keep_rate_list, dim=0).mean() if receiver_keep_rate_list else torch.zeros((), device=self.device)
-        receiver_clean_keep_rate = torch.stack(receiver_clean_keep_rate_list, dim=0).mean() if receiver_clean_keep_rate_list else torch.zeros((), device=self.device)
-        receiver_recovery_keep_rate = torch.stack(receiver_recovery_keep_rate_list, dim=0).mean() if receiver_recovery_keep_rate_list else torch.zeros((), device=self.device)
-        receiver_threshold_candidate_count = torch.stack(receiver_threshold_candidate_count_list, dim=0).mean() if receiver_threshold_candidate_count_list else torch.zeros((), device=self.device)
-        receiver_threshold_under_topk_rate = torch.stack(receiver_threshold_under_topk_rate_list, dim=0).mean() if receiver_threshold_under_topk_rate_list else torch.zeros((), device=self.device)
-        receiver_topk_mask_agreement = torch.stack(receiver_topk_mask_agreement_list, dim=0).mean() if receiver_topk_mask_agreement_list else torch.zeros((), device=self.device)
-        receiver_topk_selected_count = torch.stack(receiver_topk_selected_count_list, dim=0).mean() if receiver_topk_selected_count_list else torch.zeros((), device=self.device)
-        receiver_topk_keep_rate = torch.stack(receiver_topk_keep_rate_list, dim=0).mean() if receiver_topk_keep_rate_list else torch.zeros((), device=self.device)
-        receiver_threshold_loss = torch.stack(receiver_threshold_loss_list, dim=0).mean() if receiver_threshold_loss_list else torch.zeros((), device=self.device)
-        receiver_gate_supervision_loss = torch.stack(receiver_gate_supervision_loss_list, dim=0).mean() if receiver_gate_supervision_loss_list else torch.zeros((), device=self.device)
-        message_recovery_loss = torch.stack(message_recovery_loss_list, dim=0).mean() if message_recovery_loss_list else torch.zeros((), device=self.device)
-        message_recovery_raw = torch.stack(message_recovery_raw_list, dim=0).mean() if message_recovery_raw_list else torch.zeros((), device=self.device)
-        recovery_confidence_mean = torch.stack(recovery_confidence_mean_list, dim=0).mean() if recovery_confidence_mean_list else torch.zeros((), device=self.device)
-        recovery_active_ratio = torch.stack(recovery_active_ratio_list, dim=0).mean() if recovery_active_ratio_list else torch.zeros((), device=self.device)
-        recovered_drop_ratio = torch.stack(recovered_drop_ratio_list, dim=0).mean() if recovered_drop_ratio_list else torch.zeros((), device=self.device)
-        residual_gate_mean = torch.zeros((), device=self.device)
-        residual_gate_max = torch.zeros((), device=self.device)
-        residual_comm_ratio = torch.zeros((), device=self.device)
         debug = {
-            "kl_raw": float(kl_raw.item()),
-            "vib_consistency_loss": float(vib_consistency_loss.item()),
-            "vib_consistency_raw": float(vib_consistency_raw.item()),
-            "belief_prior_loss": float(belief_prior_loss.item()),
-            "belief_error": float(belief_error.item()),
-            "belief_self_conf": float(belief_self_conf.item()),
-            "belief_comm_conf": float(belief_comm_conf.item()),
-            "reliable_evidence_mass": float(reliable_evidence_mass.item()),
-            "route_w_self": float(route_w_self.item()),
-            "route_w_social": float(route_w_social.item()),
-            "route_w_prior": float(route_w_prior.item()),
-            "trust_score_mean": float(trust_score_mean.item()),
-            "trust_score_p10": float(trust_score_p10.item()),
-            "trust_score_p50": float(trust_score_p50.item()),
-            "trust_score_p90": float(trust_score_p90.item()),
-            "trust_gate_ratio": float(trust_gate_ratio.item()),
-            "comm_valid_neighbors": float(comm_valid_neighbors.item()),
-            "comm_kept_neighbors": float(comm_kept_neighbors.item()),
-            "comm_malicious_ratio": float(comm_malicious_ratio.item()),
-            "trust_malicious_gap": float(trust_malicious_gap.item()),
-            "consistency_score_mean": float(consistency_score_mean.item()),
-            "consistency_score_mal": float(consistency_score_mal.item()),
-            "consistency_score_clean": float(consistency_score_clean.item()),
-            "consistency_malicious_gap": float(consistency_malicious_gap.item()),
-            "node_attack_rate": float(node_attack_rate.item()),
-            "edge_attack_rate": float(edge_attack_rate.item()),
-            "node_keep_mean": float(node_keep_mean.item()),
-            "edge_keep_mean": float(edge_keep_mean.item()),
-            "attacked_node_keep_ratio": float(attacked_node_keep_ratio.item()),
-            "attacked_edge_keep_ratio": float(attacked_edge_keep_ratio.item()),
-            "dynamic_k_mean": float(dynamic_k_mean.item()),
-            "dynamic_budget_mean": float(dynamic_budget_mean.item()),
-            "online_availability_mean": float(online_availability_mean.item()),
-            "online_self_attention_mean": float(online_self_attention_mean.item()),
-            "online_clean_message_availability": float(online_clean_message_availability.item()),
-            "online_attacked_node_availability": float(online_attacked_node_availability.item()),
-            "online_recoverable_link_availability": float(online_recoverable_link_availability.item()),
-            "online_recoverable_link_recovery_weight": float(online_recoverable_link_recovery_weight.item()),
-            "online_edge_posterior_attacked_mean": float(online_edge_posterior_attacked_mean.item()),
-            "online_edge_posterior_clean_mean": float(online_edge_posterior_clean_mean.item()),
-            "online_edge_posterior_gap": float(online_edge_posterior_gap.item()),
-            "topk_budget_loss": float(topk_budget_loss.item()),
-            "receiver_threshold_mean": float(receiver_threshold_mean.item()),
-            "receiver_clean_threshold_mean": float(receiver_clean_threshold_mean.item()),
-            "receiver_recovery_threshold_mean": float(receiver_recovery_threshold_mean.item()),
-            "receiver_keep_rate": float(receiver_keep_rate.item()),
-            "receiver_clean_keep_rate": float(receiver_clean_keep_rate.item()),
-            "receiver_recovery_keep_rate": float(receiver_recovery_keep_rate.item()),
-            "receiver_threshold_candidate_count": float(receiver_threshold_candidate_count.item()),
-            "receiver_threshold_under_topk_rate": float(receiver_threshold_under_topk_rate.item()),
-            "receiver_topk_mask_agreement": float(receiver_topk_mask_agreement.item()),
-            "receiver_topk_selected_count": float(receiver_topk_selected_count.item()),
-            "receiver_topk_keep_rate": float(receiver_topk_keep_rate.item()),
-            "receiver_threshold_loss": float(receiver_threshold_loss.item()),
-            "receiver_gate_supervision_loss": float(receiver_gate_supervision_loss.item()),
-            "message_recovery_loss": float(message_recovery_loss.item()),
-            "message_recovery_raw": float(message_recovery_raw.item()),
-            "recovery_confidence_mean": float(recovery_confidence_mean.item()),
-            "recovery_active_ratio": float(recovery_active_ratio.item()),
-            "recovered_drop_ratio": float(recovered_drop_ratio.item()),
-            "comm_strength": float(comm_strength.item()) if comm_strength is not None else 0.0,
-            "trust_strength": float(trust_strength.item()) if trust_strength is not None else 0.0,
-            "comm_enabled": float(comm_enabled.item()) if comm_enabled is not None else 0.0,
-            "residual_gate_mean": float(residual_gate_mean.item()),
-            "residual_gate_max": float(residual_gate_max.item()),
-            "residual_comm_ratio": float(residual_comm_ratio.item()),
-            "malicious_acc": float(malicious_acc.item()),
-            "malicious_precision": float(malicious_precision.item()),
-            "malicious_recall": float(malicious_recall.item()),
-            "malicious_f1": float(malicious_f1.item()),
-            "malicious_pred_pos_rate": float(malicious_pred_pos_rate.item()),
-            "malicious_target_pos_rate": float(malicious_target_pos_rate.item()),
-            "node_attack_acc": float(node_attack_acc.item()),
-            "node_attack_precision": float(node_attack_precision.item()),
-            "node_attack_recall": float(node_attack_recall.item()),
-            "node_attack_f1": float(node_attack_f1.item()),
-            "node_reputation_prior_mean": float(node_reputation_prior_mean.item()),
-            "node_reputation_posterior_mean": float(node_reputation_posterior_mean.item()),
-            "node_reputation_attacked_mean": float(node_reputation_attacked_mean.item()),
-            "node_reputation_clean_mean": float(node_reputation_clean_mean.item()),
-            "node_reputation_gap": float(node_reputation_gap.item()),
-            "node_evidence_abs_mean": float(node_evidence_abs_mean.item()),
-            "node_evidence_weight_mean": float(node_evidence_weight_mean.item()),
-            "preliminary_edge_attack_mean": float(preliminary_edge_attack_mean.item()),
-            "kept_malicious_ratio": float(kept_malicious_ratio.item()),
-            "dropped_malicious_ratio": float(dropped_malicious_ratio.item()),
-            "malicious_keep_ratio": float(malicious_keep_ratio.item()),
-            "clean_keep_ratio": float(clean_keep_ratio.item()),
-            "clean_message_keep_ratio": float(clean_message_keep_ratio.item()),
-            "attacked_node_message_leakage_ratio": float(attacked_node_message_leakage_ratio.item()),
-            "recoverable_link_keep_ratio": float(recoverable_link_keep_ratio.item()),
-            "good_recovery_keep_ratio": float(good_recovery_keep_ratio.item()),
-            "bad_recovery_keep_ratio": float(bad_recovery_keep_ratio.item()),
-            "quality_weighted_harmful_keep_ratio": float(quality_weighted_harmful_keep_ratio.item()),
-            "routing_constraint_loss": float(routing_constraint_loss.item()),
-            "useful_message_keep_ratio": float(useful_message_keep_ratio.item()),
-            "harmful_message_leakage_ratio": float(harmful_message_leakage_ratio.item()),
-            "useful_keep_violation": float(useful_keep_violation.item()),
-            "harmful_leak_violation": float(harmful_leak_violation.item()),
-            "kept_utility_target_mean": float(kept_utility_target_mean.item()),
-            "dropped_utility_target_mean": float(dropped_utility_target_mean.item()),
-            "useful_keep_ratio": float(useful_keep_ratio.item()),
-            "useless_keep_ratio": float(useless_keep_ratio.item()),
+            name: torch.stack(values, dim=0).mean()
+            for name, values in core_metric_lists.items()
         }
 
         if self._use_policy_active_masks and active_masks is not None:
             denom = active_masks.reshape(T * N, -1).sum().clamp_min(1.0)
-            dist_entropy = (entropy * active_masks.reshape(T * N, -1)).sum() / denom
+            dist_entropy = (
+                entropy * active_masks.reshape(T * N, -1)
+            ).sum() / denom
         else:
             dist_entropy = entropy.mean()
-        return values, log_probs, dist_entropy, kl_loss, trust_loss, vib_consistency_loss, belief_prior_loss, debug
+        return (
+            values,
+            log_probs,
+            dist_entropy,
+            kl_loss,
+            trust_loss,
+            vib_consistency_loss,
+            belief_prior_loss,
+            debug,
+        )
 
     def _decision_aware_attack_directions(
         self,
