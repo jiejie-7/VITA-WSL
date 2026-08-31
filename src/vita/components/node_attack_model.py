@@ -5,6 +5,8 @@ from typing import Dict
 import torch
 import torch.nn as nn
 
+from robust_comm_attack import legacy_cyclic_relative_delta
+
 from .shared_message_attack import (
     REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V1,
@@ -139,9 +141,11 @@ class NodeAttackModel(nn.Module):
                 self.shared_attack_epsilon,
             )
         else:
-            feat_norm = sender_feat.detach().norm(p=2, dim=-1, keepdim=True).clamp_min(1e-3)
-            direction = self._bounded_direction(sender_feat)
-            delta_feat = self.perturb_scale * feat_norm * direction * attack_mask
+            delta_feat = legacy_cyclic_relative_delta(
+                sender_feat,
+                attack_mask,
+                self.perturb_scale,
+            )
             attacked_feat = sender_feat + delta_feat
         attacked_feat = attacked_feat * sender_mask + sender_feat * (1.0 - sender_mask)
         return {

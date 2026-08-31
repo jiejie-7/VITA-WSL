@@ -5,6 +5,8 @@ from typing import Dict
 import torch
 import torch.nn as nn
 
+from robust_comm_attack import relative_direction_delta
+
 from .shared_message_attack import (
     REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V1,
@@ -151,13 +153,12 @@ class EdgeAttackModel(nn.Module):
                     )
                 delta_msg = torch.nan_to_num(perturb_delta, nan=0.0, posinf=0.0, neginf=0.0)
                 if self.relative_perturb:
-                    direction = delta_msg / delta_msg.norm(
-                        p=2, dim=-1, keepdim=True
-                    ).clamp_min(1e-6)
-                    message_norm = sender_messages.detach().norm(
-                        p=2, dim=-1, keepdim=True
-                    ).clamp_min(1e-3)
-                    delta_msg = self.perturb_scale * message_norm * direction
+                    delta_msg = relative_direction_delta(
+                        sender_messages,
+                        torch.ones_like(perturb_mask),
+                        delta_msg,
+                        self.perturb_scale,
+                    )
             delta_msg = delta_msg * perturb_mask
             attacked_content = sender_messages + delta_msg
         attacked_messages = attacked_content

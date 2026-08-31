@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 from functools import reduce
 import torch
+from robust_comm_attack import sample_budgeted_mask
 try:
     import wandb  # type: ignore
 except ImportError:  # pragma: no cover
@@ -605,27 +606,11 @@ class SMACRunner(Runner):
     def _vita_sample_budgeted_mask(self, valid_mask, budget: float, *, eval_mode: bool = False):
         """Sample an expected-budget mask over each environment's valid items."""
         valid = np.asarray(valid_mask, dtype=bool)
-        out = np.zeros_like(valid, dtype=bool)
         budget = float(np.clip(budget, 0.0, 1.0))
         rng = self._vita_joint_attack_rng(eval_mode=eval_mode)
         if rng is None or budget <= 0.0 or valid.size == 0:
-            return out
-
-        for env_i in range(valid.shape[0]):
-            flat_valid = np.flatnonzero(valid[env_i].reshape(-1))
-            if flat_valid.size == 0:
-                continue
-            expected = float(flat_valid.size) * budget
-            count = int(np.floor(expected))
-            if rng.rand() < (expected - count):
-                count += 1
-            count = min(count, int(flat_valid.size))
-            if count <= 0:
-                continue
-            selected = rng.choice(flat_valid, size=count, replace=False)
-            flat_out = out[env_i].reshape(-1)
-            flat_out[selected] = True
-        return out
+            return np.zeros_like(valid, dtype=bool)
+        return sample_budgeted_mask(rng, valid, budget)
 
     def _vita_sample_node_attack_senders(self, n_envs: int, *, alive=None, eval_mode: bool = False):
         if (not self._vita_node_attack_enable) or self._vita_node_attack_budget <= 0.0:
