@@ -44,6 +44,23 @@ def test_sampler_uses_expected_budget_and_disjoint_edge_attacks():
     assert not np.any(np.diagonal(perturb, axis1=1, axis2=2))
 
 
+def test_sampler_exposes_read_only_budget_compatibility_properties():
+    config = JointAttackConfig(
+        node_budget=0.2,
+        edge_drop_budget=0.1,
+        edge_perturb_budget=0.15,
+    )
+    sampler = JointMessageAttackSampler(
+        n_agents=5,
+        seed=17,
+        config=config,
+    )
+
+    assert sampler.node_budget == config.node_budget
+    assert sampler.edge_drop_budget == config.edge_drop_budget
+    assert sampler.edge_perturb_budget == config.edge_perturb_budget
+
+
 def test_sampler_is_reproducible_for_train_and_eval_streams():
     config = JointAttackConfig()
     first = JointMessageAttackSampler(n_agents=10, seed=91, config=config)

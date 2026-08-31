@@ -76,6 +76,18 @@ class JointMessageAttackSampler:
         self.train_rng = np.random.RandomState(int(seed) + 17011)
         self.eval_rng = np.random.RandomState(int(seed) + 29021)
 
+    @property
+    def node_budget(self):
+        return self.config.node_budget
+
+    @property
+    def edge_drop_budget(self):
+        return self.config.edge_drop_budget
+
+    @property
+    def edge_perturb_budget(self):
+        return self.config.edge_perturb_budget
+
     def _rng(self, test_mode):
         return self.eval_rng if test_mode else self.train_rng
 
