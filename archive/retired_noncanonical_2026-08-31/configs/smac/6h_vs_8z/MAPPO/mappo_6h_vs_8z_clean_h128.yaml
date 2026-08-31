@@ -1,0 +1,39 @@
+algorithm: mappo
+experiment_name: mappo_6h_vs_8z_clean_h128
+seed: 1
+cuda: true
+env:
+  name: smac
+  map_name: 6h_vs_8z
+  difficulty: '7'
+  num_envs: 8
+  reward_scale: 1.0
+  obs_noise_std: 0.0
+  packet_drop_prob: 0.0
+  malicious_agent_prob: 0.0
+model:
+  hidden_dim: 128
+train:
+  episode_length: 400
+  updates: 3125
+  lr: 0.0005
+  critic_lr: 0.0005
+  gain: 0.01
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_param: 0.2
+  ppo_epochs: 5
+  num_mini_batch: 1
+  entropy_coef: 0.01
+  value_loss_coef: 1.0
+  use_value_active_masks: false
+  use_policy_active_masks: true
+  max_grad_norm: 10.0
+  eval_interval_updates: 25
+  eval_episodes: 32
+onpolicy:
+  algorithm_name: mappo
+  env_name: StarCraft2
+  use_wandb: false
+  share_policy: true
+  use_centralized_V: true

@@ -1,191 +1,141 @@
-# VITA 最终实验计划
+# VITA 当前实验计划
 
-**更新时间**：2026-08-12
+**更新时间**：2026-08-31
 **项目真源**：`/home/jiejie/VITA`
-**实验分支**：`vita/legacy-canonical-final`
-**当前方法**：canonical Full VITA
-**主协议**：legacy joint node-link attack
-**主目标**：在节点攻击与链路攻击同时存在时，通过来源分层信任、差异化处理和自适应路由维持多智能体协作。
+**当前分支**：`vita/legacy-canonical-final`
+**冻结方法**：canonical Full VITA
+**主协议**：legacy Primary joint node-link attack
 
-## 1. 方法冻结
+## 1. 当前论文问题
 
-后续不再增加新模型，只允许修复错误、补严格消融和统一实验协议。最终流程固定为：
+VITA 研究多智能体通信在节点攻击和通信链路攻击同时存在时的鲁棒协作。当前方法不再增加新模块，固定流程为：
 
 ```text
-128维发送消息
+128维通信消息
 -> 时序发送者信誉
--> 节点信任 + 当前接收边信任
--> 节点不可信则隔离
--> 节点可信但链路受损则条件恢复
+-> 节点信任与接收边信任
+-> 节点不可信：隔离
+-> 节点可信但链路受损：条件消息恢复
 -> 接收者自适应 Soft Gate
--> Attention 聚合与动作选择
+-> Content Attention 聚合与动作选择
 ```
 
-核心模块及职责：
+论文只主张以下三点：
 
-| 模块 | 职责 | 论文定位 |
-|---|---|---|
-| Temporal Sender Reputation | 累积发送者跨时刻异常风险，避免一次链路故障污染节点判断 | 主要机制 |
-| Node Trust | 判断发送者是否长期不可信 | 决定隔离 |
-| Edge Trust | 判断当前 `sender -> receiver` 链路是否受损 | 决定过滤或恢复 |
-| Message Recovery | 只恢复“节点可信、链路受损”的消息 | 辅助机制 |
-| Receiver-adaptive Soft Gate | 根据接收者状态连续调节消息通道 | 路由机制 |
-| Content Attention | 聚合保留下来的通信内容 | 基础通信模块 |
+1. 用时序发送者信誉区分持续的节点风险与瞬时链路异常。
+2. 根据异常来源分别执行节点隔离、链路过滤或条件恢复。
+3. 使用接收者自适应软路由，在保留正常通信和抑制恶意通信之间取得平衡。
 
-退出主线：VIB/KL、PETR、counterfactual utility、Top-k、双阈值、风险约束、Beta topology、GAN、MI、显式无来源 C/N/L 归因、时空摘要价值路由和新 PGD Gate。
+## 2. 主攻击协议
 
-## 2. 攻击模型
+主训练与主测试统一采用 legacy Primary joint node-link attack：
 
-### 2.1 威胁模型
-
-- 攻击者控制通信模块或通信链路，不控制智能体策略、身份、局部观测和 centralized critic。
-- 节点攻击以 sender 为单位，在一个 episode 内持续，并影响该 sender 的全部有效出边。
-- 链路攻击以有向 `sender -> receiver` 边为单位，可随接收者和时刻变化。
-- 节点攻击与链路攻击允许同时作用于同一条消息。
-- Observation noise、critic attack 和 stale attack 在主协议中关闭。
-
-### 2.2 主训练协议：legacy
-
-MMM2 标准设置：
-
-| 项目 | 固定值 |
+| 项目 | 设置 |
 |---|---:|
-| 节点攻击率 | `0.2` |
-| 链路丢包率 | `0.1` |
-| 链路内容扰动率 | `0.1` |
-| 节点扰动强度 | 原特征 L2 范数的 `0.2` |
-| 链路扰动强度 | 原消息 L2 范数的 `0.2` |
-| stale | `0` |
-| observation noise | `0` |
-| 通信图 | local graph，`range=9`，`max_neighbors=5` |
+| 节点攻击率 | `0.3` |
+| 链路丢包率 | `0.15` |
+| 链路内容扰动率 | `0.15` |
+| 节点/链路内容扰动强度 | 原特征 L2 范数的 `0.3` |
+| stale / observation noise | `0` |
+| VITA 通信图 | local graph，`comm_sight_range=9`；`MMM2 max_neighbors=5`，`3s5z max_neighbors=3` |
 
-算子定义：
+- 旧 `0.2/0.1/0.1`、扰动强度 `0.2` 的协议统一称为 Nominal，只保留为历史诊断或附录结果，不与 Primary 主表直接合并。
+- 节点攻击作用于 sender，并在 episode 内持续影响其有效出边。
+- 链路攻击作用于有向 `sender -> receiver` 边，可随接收者和时刻变化。
+- 丢包只作为链路可用性问题，不直接提高 sender 风险。
+- 主结果、消融和主要 baseline 必须共享攻击率、训练预算、seed 与评估频率。
+- 通信拓扑属于方法设计：VITA 使用 local graph；TarMAC、MAIC 等 baseline 保留其官方原生拓扑并明确报告，不为迎合 VITA 强行限制为 local graph。
 
-- 节点内容攻击：将 sender 中间特征沿固定循环置换方向移动，保持相对 L2 扰动有界。
-- 链路内容攻击：对被选中的有向边施加独立随机单位方向扰动，并按原消息范数缩放。
-- 链路丢包：直接关闭当前接收边；丢包不作为 sender 恶意的直接证据。
-- Runner 负责采样攻击 mask，rollout 与 PPO update 复用同一批攻击样本。
+局限必须明确：legacy 节点和链路内容扰动形状不同，Trust 可能利用攻击形状。Node/Edge F1 只作为机制指标，不能被表述为无条件来源辨识。
 
-选择 legacy 作为主协议的原因是：VITA 在该协议上已有两个完整 seed，并稳定优于 TarMAC；shared-v2 和 heterogeneous 协议没有形成稳定的任务优势。该选择必须诚实说明局限：节点与链路内容扰动形状不同，Trust 可能利用攻击形状，因此论文不能把高 Node/Link F1 表述为“仅靠时空结构完成来源辨识”。
+### 2.1 攻击泛化测试
 
-### 2.3 压力与泛化评估
+攻击泛化不与所有地图、baseline 和 seed 做全组合，也不为每种攻击重新训练。主方法和 baseline 仍在 legacy Primary 协议下训练，只在代表性地图 `MMM2` 上对冻结 checkpoint 统一评估：
 
-最终 checkpoint 至少评估：
+1. Legacy Primary joint node-link：主训练与主评价协议。
+2. Gaussian：随机高斯内容扰动。
+3. PGD：针对通信消息的自适应白盒攻击。
+4. Burst：训练期未见的连续链路故障，只作为泛化压力测试。
 
-1. Clean。
-2. Node-only legacy。
-3. Link-only legacy。
-4. Standard joint legacy。
-5. 强度泛化：节点/链路内容强度 `0.1/0.3`。
-6. 未见方向 Random-L2，仅作为跨算子压力测试，不与主训练曲线混合。
-7. 5-step decision-aware L2 PGD，仅作为冻结 checkpoint 自适应攻击测试。
-
-canonical Full seed1 与 TarMAC seed1 的冻结 checkpoint 已完成 `3 evaluation seeds x 64 episodes` 测试：legacy 下 VITA/TarMAC 为 `77.08%/66.67%`，Random-L2 高斯方向攻击下为 `79.17%/65.63%`，PGD 下为 `75.52%/64.58%`。这说明同一训练 checkpoint 在三种测试攻击下均保持相对优势，可作为缓解攻击形状捷径质疑的初步证据。
-
-该结果只有一个训练 seed，不能替代多训练 seed；不同攻击算子的扰动标度也不能直接横向比较。PGD 仍只作为附录泛化诊断，不作为主训练协议、主要贡献或经过证明的最坏情况攻击。
+正文用一张攻击强度曲线汇总，横轴为攻击强度，纵轴为胜率；Burst 可放附录。只有冻结模型在 PGD 下完全失效时，才讨论对抗训练，不预先扩展新的训练矩阵。
 
 ## 3. 环境与地图
 
-### 3.1 必跑 SMAC
+### 3.1 SMAC 主实验
 
-| 地图 | 通信设置 | 目的 |
+正式论文覆盖三张 SMAC 地图：
+
+| 地图 | 当前基础 | 作用 |
 |---|---|---|
-| `MMM2` | `range=9, max_neighbors=5` | 主图；10 个异质智能体，联合节点链路攻击样本充分 |
-| `3s5z` | `range=9, max_neighbors=3` | 较低成本验证可复现性 |
-| `6h_vs_8z` | `range=9, max_neighbors=5` | 高难非对称战斗，验证不同任务结构 |
+| `MMM2` | 主配置、Full/TarMAC 多 seed 和 seed1 消融已完成 | 主要困难异构场景 |
+| `3s5z` | VITA、TarMAC、CommFormer 和 joint 配置已存在 | 标准混合兵种场景 |
+| `1c3s5z` | VITA/TarMAC joint 配置已存在 | 较简单异构场景，检查方法不会只在难图有效 |
 
-若 `6h_vs_8z` 的 baseline 适配无法公平完成，以 `1c3s5z` 替代。当前不强制增加 SMAC 外环境；只有三张 SMAC 地图结论稳定后，再考虑 GRF `academy_3_vs_1_with_keeper`。
+同一地图内所有方法使用相同训练预算。预算由地图级 clean pilot 统一确定，不能按单个方法的中期结果提前停止。`6h_vs_8z` 只保留为候选压力地图，不进入当前必做主表，避免地图与攻击组合无限扩张。
+
+### 3.2 Traffic Junction
+
+Traffic Junction（TJ）作为 SMAC 外的通信协作环境，当前尚未接入 VITA。SMAC 主结果稳定后再实施：
+
+1. 先接入 `medium`，完成 clean 与 legacy joint attack smoke。
+2. `medium`（10 agents）验证跨环境有效性，`hard`（20 agents）验证通信规模扩展性。
+3. `medium` 和 `hard` 都作为正式设置，使用 seed `1,2,3`。
+4. 不运行 `easy`，也不在 TJ 重复 Gaussian、PGD 和 Burst 攻击扫描。
+5. 节点/链路攻击语义和统计口径必须与 SMAC 保持一致或明确说明差异。
+
+TJ 是跨环境验证，不允许反向修改已经冻结的 VITA 方法。若 `hard` smoke 无法稳定运行，先记录工程原因再决定降为附录，不能因中期结果不理想选择性删除。
 
 ## 4. Baseline
 
-必跑：
+环境与 baseline 矩阵固定为：
 
-- MAPPO/no communication：无通信下界。
-- TarMAC：经典 Attention 通信基线，legacy seed1/2 已完成。
-- CommFormer：学习通信拓扑基线。
-- T2MAC：可信伙伴选择与证据融合基线。
-- VITA Full：主方法。
+| 环境 | 主方法与 baseline |
+|---|---|
+| SMAC `MMM2`、`3s5z`、`1c3s5z` | VITA、CommFormer、TarMAC+QMIX、MAIC+QMIX、MASIA |
+| TJ `medium`、`hard` | VITA、MAGIC、MASIA、TarMAC-IC3Net |
 
-可选：
+SMAC 中，MAPPO/no communication 作为训练器与通信必要性控制组单独报告。已有 TarMAC-MAPPO 四 seed 结果作为同训练器参考保留，但不再继续为其扩地图；TarMAC-MAPPO 与公开语义的 TarMAC+QMIX 必须分开标注。
 
-- MAGIC：仅在 CommFormer 不能稳定复现时替补。
-- ADMAC：作为最相关工作与攻击设计参考；没有官方 SMAC 实现，不做不公平重实现。
-- MASIA：优先级低于 T2MAC 和 CommFormer。
+TJ 不强制复用全部 SMAC baseline：
 
-公平性要求：相同地图、local graph、训练步数、seed、评估频率、攻击 mask 采样和攻击位置；不向 baseline 提供攻击标签、安全链路或额外全局信息。
+- MAGIC 使用官方支持的 TJ 实现，不移植到 SMAC。
+- TJ 中的 TarMAC 使用 MAGIC 官方 baseline 提供的 TarMAC-IC3Net；当前没有现成的 TarMAC+QMIX TJ 实现。
+- MASIA 同时覆盖 SMAC 和 TJ，承担跨环境连接基线，但必须先通过官方实现 smoke 和攻击接口检查。
+- 不把 TarMAC+QMIX 与 TarMAC-IC3Net 合并统计或描述成同一实现。
 
 ## 5. 消融
 
-所有消融使用 MMM2 legacy、10M steps，并与 Full 共享除目标模块外的全部参数。
+消融集合已经冻结，只在 MMM2 legacy 协议下补多 seed：
 
-| 消融 | 唯一语义变化 | 配置 |
-|---|---|---|
-| w/o Temporal Memory | 保留即时 Node Trust，移除历史信誉 | `vita_mmm2_joint_node_link_recovery_v3_wotemporalreputation_comm9_n5.yaml` |
-| w/o Sender Reputation | 关闭节点门控、节点监督和节点后验条件化，只保留 Edge Trust | `vita_mmm2_joint_node_link_recovery_v3_wosenderreputation_comm9_n5.yaml` |
-| w/o Edge Trust | 关闭 preliminary/final Edge Trust 及其损失，并关闭依赖边归因的 Recovery | `vita_mmm2_joint_node_link_recovery_v3_woedgetrust_comm9_n5.yaml` |
-| w/o Message Recovery | 保留 Node/Edge Trust 和 Gate，只关闭恢复及恢复损失 | `vita_mmm2_joint_node_link_recovery_v3_worecovery_comm9_n5.yaml` |
-| Fixed Threshold | 以匹配 Full 正常消息保留率的全局阈值替代接收者自适应阈值 | 校准后生成 |
+| 消融 | 唯一变化 |
+|---|---|
+| w/o Temporal Memory | 保留即时 Node Trust，移除历史信誉 |
+| w/o Sender Reputation | 移除节点信誉、节点门控和对应监督 |
+| w/o Edge Trust | 移除边信任及其损失，并关闭依赖边归因的 Recovery |
+| w/o Message Recovery | 保留 Node/Edge Trust 与 Gate，只关闭恢复及恢复损失 |
 
-w/o Edge Trust 使用独立 `enable_edge_trust=false` 开关，确保 preliminary edge 对时序信誉的降权、final edge gate 和 edge loss 同时退出，不能只把损失权重设为零。
+四项 seed1 均已完成 10M。后续只补 seed2/3，并报告与相同 seed Full 的配对差值。
 
-## 6. Seed、预算与顺序
+## 6. Seed、预算与统计
 
-- 正式训练 seed：`1,2,3`。
-- 每个正式训练：`10M environment steps`。
-- 评估间隔：`25 updates`；每次 `32 episodes`。
-- 冻结 checkpoint 泛化评估 seed：`1101,1102,1103`，每个 `64 episodes`；它们只重复环境随机性，不等于三个训练 seed。
-- 不依据中期曲线删除正式 seed。
+- 正式训练最低使用 seed `1,2,3`；已有 seed4 的方法保留并报告，但不选择性删除。
+- MMM2 正式预算为 `10M environment steps`。
+- 其他地图预算先通过统一 clean pilot 冻结，再对全部方法保持一致。
+- 曲线按 environment steps 对齐，报告 mean、std 和每个 seed 原始结果。
+- 主指标：训练胜率 AUC、Tail-10/20、最终 checkpoint 胜率、首次非零胜率。
+- 机制指标：Node/Edge precision、recall、F1，正常/恶意消息保留率，恢复率与恢复误差。
+- 效率指标只保留 FPS、推理时间和实际通信量，不继续扩展低价值日志。
 
-执行顺序：
+三 seed 的 p-value 不作为主要证据；结论以跨 seed 一致性、均值差异和置信区间为主。
 
-1. 代码全量测试、两个新消融的 100K smoke 和 canonical checkpoint 攻击泛化评估均已完成。
-2. 运行 w/o Sender Reputation seed1 和 w/o Edge Trust seed1。
-3. 补 VITA Full seed3 与 TarMAC seed3。
-4. 若两个新消融具有明确机制差异，再补全部核心消融 seed2/3。
-5. 完成 MMM2 的 MAPPO、CommFormer、T2MAC 三 seed。
-6. MMM2 主结论稳定后再进入 `3s5z` 和 `6h_vs_8z`。
-7. 方法、协议和消融矩阵至此冻结，不再根据单次结果增加模块。
+## 7. 当前执行顺序
 
-## 7. 指标与统计
-
-任务主指标：
-
-- Normalized training AUC。
-- Tail-20 和 Tail-10 eval win rate。
-- 最终 checkpoint 的 win rate 与 episode return。
-- Smooth-10 max、达到 50% 胜率所需环境步数。
-
-机制指标：
-
-- Node/Link AUROC、F1、precision、recall。
-- Clean message keep ratio。
-- Attacked-node message leakage ratio。
-- Recoverable-link keep/recovery ratio。
-- Recovery 重建误差、激活率和错误激活率。
-- 有效邻居数、保留邻居数、Gate 分布。
-
-效率指标：
-
-- FPS、wall-clock、单步推理时间。
-- 参数量、峰值显存。
-- 实际通信字节与 Recovery 额外开销。
-
-统计规则：
-
-- 曲线按 environment steps 对齐，报告 mean ± std。
-- 表格报告 seed mean/std 和 95% hierarchical bootstrap CI。
-- 三 seed 不以不稳定 p-value 作为主要证据。
-- 不删除失败 seed，不用 best seed 代替均值。
-
-## 8. 论文边界
-
-当前路线的创新性定位是“来源分层的差异化鲁棒通信”，不是新的通用攻击检测理论。论文主张应限制为：
-
-> 利用发送者长期风险与接收边瞬时风险，将联合通信异常转化为节点隔离、链路恢复和接收者自适应路由。
-
-必须公开的限制：
-
-- legacy 节点与链路内容攻击形状不同，存在可学习捷径。
-- 高 Node/Link F1 只能作为机制解释，不能替代胜率和跨算子泛化。
-- degree-1、协同链路攻击和首帧攻击不保证可准确归因。
-- Recovery 是有正向消融证据的辅助模块，不单独宣称为主要创新。
+1. 运行 VITA `3s5z` Primary seed1 至 5M，在约 3M 处只读检查学习曲线，不中断训练。
+2. 运行 TarMAC+QMIX `3s5z` Primary seed1，相同预算下与 VITA 配对比较；旧 MMM2 Nominal 任务保持暂停。
+3. Primary 配对结果成立后，再冻结其他地图和 baseline 的 Primary 配置、预算与评估频率。
+4. 接入 MAIC 的相同攻击协议，先完成 clean 与 100K attack smoke，再运行 `MMM2` 正式实验。
+5. 将服务器上的 CommFormer 日志同步到 WSL，并区分 Nominal 历史结果与新的 Primary 主结果。
+6. 完成 `3s5z`、`1c3s5z` 三 seed 主表实验，不扩展新的 SMAC 地图。
+7. 在 `MMM2` 冻结 checkpoint 上统一做 Primary、Gaussian、PGD 和 Burst 攻击泛化评价，不重新训练全组合。
+8. 接入 Traffic Junction medium/hard；正式比较 VITA、MAGIC、MASIA 和 TarMAC-IC3Net，全部使用 Primary 主协议与 seed `1,2,3`。
+9. 实验与论文写作并行进行，不再等待全部实验结束后才开始写作。
