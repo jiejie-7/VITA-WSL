@@ -104,6 +104,9 @@ class R_VITAPolicy:
             state_dim=self.state_dim,
             action_dim=self.action_dim,
             hidden_dim=int(getattr(args, "hidden_size", 64)),
+            recurrent_backbone=not bool(
+                getattr(args, "vita_feed_forward_backbone", False)
+            ),
             latent_dim=int(getattr(args, "vita_latent_dim", 64)),
             trust_gamma=float(getattr(args, "vita_trust_gamma", 1.0)),
             kl_beta=float(getattr(args, "vita_kl_beta", 1e-3)),

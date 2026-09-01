@@ -585,7 +585,15 @@ def main(args):
     parser = get_config()
     all_args = parse_args(args, parser)
 
-    if all_args.algorithm_name in ("rmappo", "rvita", "rtarmac"):
+    vita_feed_forward = (
+        all_args.algorithm_name == "rvita"
+        and bool(getattr(all_args, "vita_feed_forward_backbone", False))
+    )
+    if vita_feed_forward:
+        print("u are choosing feed-forward VITA, we disable recurrent policy state")
+        all_args.use_recurrent_policy = False
+        all_args.use_naive_recurrent_policy = False
+    elif all_args.algorithm_name in ("rmappo", "rvita", "rtarmac"):
         print(f"u are choosing to use {all_args.algorithm_name}, we set use_recurrent_policy to be True")
         all_args.use_recurrent_policy = True
         all_args.use_naive_recurrent_policy = False

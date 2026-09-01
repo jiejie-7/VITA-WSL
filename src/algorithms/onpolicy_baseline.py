@@ -176,6 +176,11 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         history_length = _as_int(model_cfg.get("history_length", 1), name="model.history_length")
         args += ["--stacked_frames", str(history_length)]
         _flag_store_true(args, "use_stacked_frames", history_length > 1)
+        _flag_store_true(
+            args,
+            "vita_feed_forward_backbone",
+            not bool(model_cfg.get("recurrent_backbone", True)),
+        )
 
         bypass_vib = bool(model_cfg.get("bypass_vib", False))
         latent_dim = hidden_size if bypass_vib else _as_int(model_cfg.get("latent_dim", 64), name="model.latent_dim")

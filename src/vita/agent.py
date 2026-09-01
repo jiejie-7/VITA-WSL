@@ -32,6 +32,7 @@ class VITAAgentConfig:
     state_dim: int
     action_dim: int
     hidden_dim: int = 128
+    recurrent_backbone: bool = True
     latent_dim: int = 64
     trust_gamma: float = 1.0
     kl_beta: float = 1e-3
@@ -211,9 +212,15 @@ class VITAAgent(torch.nn.Module):
             raise ValueError("online_residual_threshold must be non-negative")
         if float(cfg.online_residual_temperature) <= 0.0:
             raise ValueError("online_residual_temperature must be positive")
-        self.actor_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
-        self.critic_encoder = FeatureEncoder(cfg.state_dim, cfg.hidden_dim)
-        self.comm_encoder = FeatureEncoder(cfg.obs_dim, cfg.hidden_dim)
+        self.actor_encoder = FeatureEncoder(
+            cfg.obs_dim, cfg.hidden_dim, recurrent=cfg.recurrent_backbone
+        )
+        self.critic_encoder = FeatureEncoder(
+            cfg.state_dim, cfg.hidden_dim, recurrent=cfg.recurrent_backbone
+        )
+        self.comm_encoder = FeatureEncoder(
+            cfg.obs_dim, cfg.hidden_dim, recurrent=cfg.recurrent_backbone
+        )
         self.trust_predictor = TrustPredictor(
             cfg.hidden_dim,
             cfg.action_dim,

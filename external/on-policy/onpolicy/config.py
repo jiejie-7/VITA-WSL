@@ -270,6 +270,10 @@ def get_config():
     parser.add_argument("--huber_delta", type=float, default=10.0, help=" coefficience of huber loss.")
 
     # VITA parameters (custom algorithm built on the official runner/buffer).
+    parser.add_argument(
+        "--vita_feed_forward_backbone", action="store_true", default=False,
+        help="Use MLP-only actor, critic, and communication encoders for VITA.",
+    )
     parser.add_argument("--vita_latent_dim", type=int, default=64)
     parser.add_argument("--vita_trust_gamma", type=float, default=1.0,
                         help="sharpness for trust predictor (higher = lower trust on disagreement)")
