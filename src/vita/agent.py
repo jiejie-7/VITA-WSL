@@ -33,6 +33,11 @@ class VITAAgentConfig:
     action_dim: int
     hidden_dim: int = 128
     recurrent_backbone: bool = True
+    use_feature_normalization: bool = True
+    use_orthogonal: bool = True
+    use_relu: bool = True
+    layer_n: int = 1
+    policy_gain: float = 0.01
     latent_dim: int = 64
     trust_gamma: float = 1.0
     kl_beta: float = 1e-3
@@ -212,14 +217,21 @@ class VITAAgent(torch.nn.Module):
             raise ValueError("online_residual_threshold must be non-negative")
         if float(cfg.online_residual_temperature) <= 0.0:
             raise ValueError("online_residual_temperature must be positive")
+        encoder_options = {
+            "recurrent": cfg.recurrent_backbone,
+            "feature_normalization": cfg.use_feature_normalization,
+            "orthogonal": cfg.use_orthogonal,
+            "use_relu": cfg.use_relu,
+            "layer_n": cfg.layer_n,
+        }
         self.actor_encoder = FeatureEncoder(
-            cfg.obs_dim, cfg.hidden_dim, recurrent=cfg.recurrent_backbone
+            cfg.obs_dim, cfg.hidden_dim, **encoder_options
         )
         self.critic_encoder = FeatureEncoder(
-            cfg.state_dim, cfg.hidden_dim, recurrent=cfg.recurrent_backbone
+            cfg.state_dim, cfg.hidden_dim, **encoder_options
         )
         self.comm_encoder = FeatureEncoder(
-            cfg.obs_dim, cfg.hidden_dim, recurrent=cfg.recurrent_backbone
+            cfg.obs_dim, cfg.hidden_dim, **encoder_options
         )
         self.trust_predictor = TrustPredictor(
             cfg.hidden_dim,
@@ -322,16 +334,30 @@ class VITAAgent(torch.nn.Module):
         self.residual = GatedResidualBlock(cfg.hidden_dim)
         self.neighbor_norm = torch.nn.LayerNorm(cfg.hidden_dim)
         self.comm_dropout = torch.nn.Dropout(cfg.comm_dropout)
-        critic_hidden = max(cfg.hidden_dim, 256)
-        self.critic_mlp = torch.nn.Sequential(
-            torch.nn.Linear(cfg.hidden_dim, critic_hidden),
-            torch.nn.ReLU(),
-            torch.nn.Linear(critic_hidden, critic_hidden),
-            torch.nn.ReLU(),
-            torch.nn.Linear(critic_hidden, cfg.hidden_dim),
-        )
+        if cfg.recurrent_backbone:
+            critic_hidden = max(cfg.hidden_dim, 256)
+            self.critic_mlp = torch.nn.Sequential(
+                torch.nn.Linear(cfg.hidden_dim, critic_hidden),
+                torch.nn.ReLU(),
+                torch.nn.Linear(critic_hidden, critic_hidden),
+                torch.nn.ReLU(),
+                torch.nn.Linear(critic_hidden, cfg.hidden_dim),
+            )
+        else:
+            # MAPPO applies its value head directly to the feed-forward base.
+            self.critic_mlp = torch.nn.Identity()
         self.policy_head = torch.nn.Linear(cfg.hidden_dim, cfg.action_dim)
         self.value_head = torch.nn.Linear(cfg.hidden_dim, 1)
+        if not cfg.recurrent_backbone:
+            init_method = (
+                torch.nn.init.orthogonal_
+                if cfg.use_orthogonal
+                else torch.nn.init.xavier_uniform_
+            )
+            init_method(self.policy_head.weight, gain=float(cfg.policy_gain))
+            torch.nn.init.zeros_(self.policy_head.bias)
+            init_method(self.value_head.weight, gain=1.0)
+            torch.nn.init.zeros_(self.value_head.bias)
         self.prior_norm = torch.nn.LayerNorm(cfg.hidden_dim)
         self.prior_predictor = torch.nn.Sequential(
             torch.nn.Linear(cfg.hidden_dim, cfg.hidden_dim),

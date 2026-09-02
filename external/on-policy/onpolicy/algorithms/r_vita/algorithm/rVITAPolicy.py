@@ -107,6 +107,11 @@ class R_VITAPolicy:
             recurrent_backbone=not bool(
                 getattr(args, "vita_feed_forward_backbone", False)
             ),
+            use_feature_normalization=bool(args.use_feature_normalization),
+            use_orthogonal=bool(args.use_orthogonal),
+            use_relu=bool(args.use_ReLU),
+            layer_n=int(args.layer_N),
+            policy_gain=float(args.gain),
             latent_dim=int(getattr(args, "vita_latent_dim", 64)),
             trust_gamma=float(getattr(args, "vita_trust_gamma", 1.0)),
             kl_beta=float(getattr(args, "vita_kl_beta", 1e-3)),

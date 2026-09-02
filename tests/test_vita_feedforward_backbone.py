@@ -23,6 +23,21 @@ def test_feedforward_encoder_ignores_hidden_state() -> None:
     assert encoder.gru is None
 
 
+def test_feedforward_encoder_uses_mappo_normalization_and_initialization() -> None:
+    torch.manual_seed(0)
+    encoder = FeatureEncoder(4, 8, recurrent=False)
+
+    assert isinstance(encoder.feature_norm, torch.nn.LayerNorm)
+    linears = [module for module in encoder.mlp if isinstance(module, torch.nn.Linear)]
+    assert len(linears) == 2
+    for layer in linears:
+        torch.testing.assert_close(layer.bias, torch.zeros_like(layer.bias))
+    expected = torch.eye(4) * torch.nn.init.calculate_gain("relu") ** 2
+    torch.testing.assert_close(
+        linears[0].weight.T @ linears[0].weight, expected, atol=1e-5, rtol=1e-5
+    )
+
+
 def test_vita_agent_switches_all_feature_encoders() -> None:
     agent = VITAAgent(
         VITAAgentConfig(
@@ -37,6 +52,14 @@ def test_vita_agent_switches_all_feature_encoders() -> None:
     assert not agent.actor_encoder.recurrent
     assert not agent.critic_encoder.recurrent
     assert not agent.comm_encoder.recurrent
+    assert isinstance(agent.critic_mlp, torch.nn.Identity)
+    expected = torch.eye(3) * 0.01**2
+    torch.testing.assert_close(
+        agent.policy_head.weight @ agent.policy_head.weight.T,
+        expected,
+        atol=1e-6,
+        rtol=1e-5,
+    )
 
 
 def test_yaml_model_flag_enables_feedforward_vita_argument() -> None:
