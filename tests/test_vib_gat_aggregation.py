@@ -78,6 +78,24 @@ def test_decoupled_gate_is_applied_once_after_content_attention():
     torch.testing.assert_close(output, expected)
 
 
+def test_empty_neighborhood_does_not_emit_out_proj_bias():
+    layer = _make_layer("legacy_coupled")
+    with torch.no_grad():
+        layer.out_proj.bias.fill_(3.0)
+    self_feat, messages, _ = _inputs()
+    empty_mask = torch.zeros(1, 2, 1)
+
+    output = layer.aggregate_messages(
+        self_feat,
+        messages,
+        empty_mask,
+        empty_mask,
+        recv_features=messages,
+    )
+
+    torch.testing.assert_close(output, torch.zeros_like(output))
+
+
 def test_decoupled_attention_ignores_trust_prior():
     layer = _make_layer("decoupled_value_gate")
     self_feat, messages, valid_mask = _inputs()
@@ -262,6 +280,7 @@ def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite()
     for test_func in (
         test_legacy_mode_preserves_trust_conditioned_double_gating,
+        test_empty_neighborhood_does_not_emit_out_proj_bias,
         test_decoupled_gate_is_applied_once_after_content_attention,
         test_decoupled_attention_ignores_trust_prior,
         test_decoupled_valid_mask_excludes_unavailable_sender,

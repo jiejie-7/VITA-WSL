@@ -60,6 +60,7 @@ class SMACRunner(Runner):
     def __init__(self, config):
         super(SMACRunner, self).__init__(config)
         self._vita_positions = None
+        self._vita_positions_ready = None
         self._vita_alive = None
         self._vita_comm_rng = None
         self._vita_comm_noise_std = 0.0
@@ -1499,6 +1500,7 @@ class SMACRunner(Runner):
 
         if self._uses_neighbor_comm():
             self._vita_positions = np.zeros((self.n_rollout_threads, self.num_agents, 2), dtype=np.float32)
+            self._vita_positions_ready = np.zeros(self.n_rollout_threads, dtype=bool)
             self._vita_alive = np.ones((self.n_rollout_threads, self.num_agents), dtype=np.float32)
             self._vita_comm_malicious_senders = self._vita_sample_comm_malicious_senders(
                 self.n_rollout_threads, self.num_agents
@@ -1774,9 +1776,19 @@ class SMACRunner(Runner):
         comm_range = float(getattr(self.all_args, "vita_comm_sight_range", 0.0) or 0.0)
         return comm_range if comm_range > 0.0 else 9.0
 
-    def _vita_compute_neighbors(self, obs, *, positions=None, alive=None, comm_malicious_senders=None):
+    def _vita_compute_neighbors(
+        self,
+        obs,
+        *,
+        positions=None,
+        alive=None,
+        comm_malicious_senders=None,
+        positions_ready=None,
+    ):
         obs = np.asarray(obs, dtype=np.float32)
         positions = self._vita_positions if positions is None else positions
+        if positions_ready is None:
+            positions_ready = self._vita_positions_ready
         alive = self._vita_alive if alive is None else alive
 
         n_envs, n_agents, obs_dim = obs.shape
@@ -1816,6 +1828,9 @@ class SMACRunner(Runner):
         self_alive = (alive > 0.5)
         combined = within & neighbor_alive & self_alive[..., None]
         neighbor_masks = combined.astype(np.float32)[..., None]
+        if positions_ready is not None:
+            ready = np.asarray(positions_ready, dtype=bool).reshape(n_envs)
+            neighbor_masks[ready == False] = 0.0
 
         neighbor_obs = obs[env_ids, neighbor_idx]
 
@@ -1933,9 +1948,19 @@ class SMACRunner(Runner):
         env_ids = np.arange(rnn_states.shape[0])[:, None, None]
         return rnn_states[env_ids, neighbor_idx]
 
-    def _vita_update_meta(self, infos, *, dones_env=None, positions=None, alive=None) -> None:
+    def _vita_update_meta(
+        self,
+        infos,
+        *,
+        dones_env=None,
+        positions=None,
+        alive=None,
+        positions_ready=None,
+    ) -> None:
         positions = self._vita_positions if positions is None else positions
         alive = self._vita_alive if alive is None else alive
+        if positions_ready is None:
+            positions_ready = self._vita_positions_ready
         is_training_meta = (positions is self._vita_positions) and (alive is self._vita_alive)
         if positions is None or alive is None:
             return
@@ -1951,11 +1976,17 @@ class SMACRunner(Runner):
             am = info0.get("alive_mask")
             if pos is not None:
                 positions[env_i] = np.asarray(pos, dtype=np.float32)
+                if positions_ready is not None:
+                    positions_ready[env_i] = True
             if am is not None:
                 alive[env_i] = np.asarray(am, dtype=np.float32)
 
         if dones_env is not None:
-            positions[dones_env == True] = 0.0
+            # VecEnv auto-reset replaces obs with the next episode, but infos still
+            # belong to the terminal step. Zeroing positions here stacked every
+            # unit at the origin and made the next collect fully connected.
+            if positions_ready is not None:
+                positions_ready[dones_env == True] = False
             alive[dones_env == True] = 1.0
             if is_training_meta:
                 idx = np.asarray(dones_env, dtype=bool)
@@ -2061,6 +2092,7 @@ class SMACRunner(Runner):
         }
         if self._uses_neighbor_comm():
             eval_positions = np.zeros((self.n_eval_rollout_threads, self.num_agents, 2), dtype=np.float32)
+            eval_positions_ready = np.zeros(self.n_eval_rollout_threads, dtype=bool)
             eval_alive = np.ones((self.n_eval_rollout_threads, self.num_agents), dtype=np.float32)
             eval_comm_malicious_senders = self._vita_sample_comm_malicious_senders(
                 self.n_eval_rollout_threads, self.num_agents
@@ -2099,7 +2131,11 @@ class SMACRunner(Runner):
                 else:
                     if self._uses_neighbor_comm():
                         raw_neighbor_obs, neighbor_masks, neighbor_idx, base_neighbor_malicious = self._vita_compute_neighbors(
-                            eval_obs, positions=eval_positions, alive=eval_alive, comm_malicious_senders=eval_comm_malicious_senders
+                            eval_obs,
+                            positions=eval_positions,
+                            alive=eval_alive,
+                            comm_malicious_senders=eval_comm_malicious_senders,
+                            positions_ready=eval_positions_ready,
                         )
                         self._vita_predict_sender_reputation(eval_mode=True)
                         neighbor_node_prior = self._vita_gather_sender_reputation(
@@ -2302,7 +2338,13 @@ class SMACRunner(Runner):
                         next_eval_rnn_states,
                         eval_mode=True,
                     )
-                    self._vita_update_meta(eval_infos, dones_env=eval_dones_env, positions=eval_positions, alive=eval_alive)
+                    self._vita_update_meta(
+                        eval_infos,
+                        dones_env=eval_dones_env,
+                        positions=eval_positions,
+                        alive=eval_alive,
+                        positions_ready=eval_positions_ready,
+                    )
                     self._vita_reset_sender_reputation_rows(eval_dones_env, eval_mode=True)
                     self._vita_reset_online_state(
                         eval_dones_env,

@@ -183,6 +183,11 @@ class VIBGATLayer(nn.Module):
         weighted_values = values * value_gate
         context = torch.matmul(attn_weights, weighted_values).squeeze(-2)
         comm_feat = self.out_proj(context)
+        # Softmax over a fully masked neighborhood is uniform, then renormalized
+        # against a 1e-6 floor. Without this guard, isolated agents still receive
+        # `out_proj.bias` as a fake communication feature.
+        has_neighbor = neighbor_mask.sum(dim=-1, keepdim=True) > 0.5
+        comm_feat = comm_feat * has_neighbor.to(comm_feat.dtype)
         if return_debug:
             edge_value_contribution = (
                 edge_attention_weight * weighted_values

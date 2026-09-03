@@ -53,6 +53,7 @@ def test_vita_agent_switches_all_feature_encoders() -> None:
     assert not agent.critic_encoder.recurrent
     assert not agent.comm_encoder.recurrent
     assert isinstance(agent.critic_mlp, torch.nn.Identity)
+    assert isinstance(agent.comm_feat_norm, torch.nn.LayerNorm)
     expected = torch.eye(3) * 0.01**2
     torch.testing.assert_close(
         agent.policy_head.weight @ agent.policy_head.weight.T,

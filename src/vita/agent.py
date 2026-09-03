@@ -334,6 +334,14 @@ class VITAAgent(torch.nn.Module):
         self.residual = GatedResidualBlock(cfg.hidden_dim)
         self.neighbor_norm = torch.nn.LayerNorm(cfg.hidden_dim)
         self.comm_dropout = torch.nn.Dropout(cfg.comm_dropout)
+        # MAPPO's policy head sees LayerNorm'd encoder features. Feed-forward VITA
+        # still fuses communication after that LayerNorm, so the residual must
+        # consume a similarly scaled communication vector or comm dominates self.
+        self.comm_feat_norm = (
+            torch.nn.Identity()
+            if cfg.recurrent_backbone
+            else torch.nn.LayerNorm(cfg.hidden_dim)
+        )
         if cfg.recurrent_backbone:
             critic_hidden = max(cfg.hidden_dim, 256)
             self.critic_mlp = torch.nn.Sequential(
@@ -2036,6 +2044,7 @@ class VITAAgent(torch.nn.Module):
                 > float(self.cfg.online_min_total_availability)
             ).to(comm_feat.dtype)
             comm_feat = comm_feat * has_usable_message
+        comm_feat = self.comm_feat_norm(comm_feat)
         comm_feat = self.comm_dropout(comm_feat)
         attention_entropy = attention_debug["attention_entropy_per_receiver"].mean()
         online_self_attention_mean = attention_debug[
@@ -2059,7 +2068,7 @@ class VITAAgent(torch.nn.Module):
                 )
             )
             fixed_route_received_comm_feat = self.comm_dropout(
-                fixed_route_received_comm_feat
+                self.comm_feat_norm(fixed_route_received_comm_feat)
             )
             recovery_content_attention_l1_per_receiver = (
                 attention_debug["edge_attention_weight"]
