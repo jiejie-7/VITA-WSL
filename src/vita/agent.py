@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Dict, Tuple
 
 import torch
 import torch.nn.functional as F
 from torch.distributions import Categorical
+from onpolicy.algorithms.r_mappo.algorithm.r_actor_critic import R_Critic
+from onpolicy.algorithms.utils.act import ACTLayer
 
 from .components import (
     CleanMessagePredictor,
@@ -24,6 +27,13 @@ from .components import (
     VIBGATLayer,
     sample_one_valid_edge,
 )
+
+
+class Discrete:
+    """Minimal fallback action space for direct VITAAgent unit tests."""
+
+    def __init__(self, n: int):
+        self.n = int(n)
 
 
 @dataclass
@@ -149,7 +159,7 @@ class VITAAgentConfig:
 
 
 class VITAAgent(torch.nn.Module):
-    def __init__(self, cfg: VITAAgentConfig):
+    def __init__(self, cfg: VITAAgentConfig, action_space=None):
         super().__init__()
         self.cfg = cfg
         if cfg.enable_message_recovery and not cfg.enable_edge_trust:
@@ -224,11 +234,54 @@ class VITAAgent(torch.nn.Module):
             "use_relu": cfg.use_relu,
             "layer_n": cfg.layer_n,
         }
+        self._mappo_args = SimpleNamespace(
+            hidden_size=int(cfg.hidden_dim),
+            gain=float(cfg.policy_gain),
+            use_orthogonal=bool(cfg.use_orthogonal),
+            use_policy_active_masks=True,
+            use_naive_recurrent_policy=False,
+            use_recurrent_policy=False,
+            recurrent_N=1,
+            use_popart=False,
+            use_feature_normalization=bool(cfg.use_feature_normalization),
+            use_ReLU=bool(cfg.use_relu),
+            stacked_frames=1,
+            layer_N=int(cfg.layer_n),
+            algorithm_name="mappo",
+        )
         self.actor_encoder = FeatureEncoder(
             cfg.obs_dim, cfg.hidden_dim, **encoder_options
         )
-        self.critic_encoder = FeatureEncoder(
-            cfg.state_dim, cfg.hidden_dim, **encoder_options
+        if not cfg.recurrent_backbone:
+            resolved_action_space = action_space or Discrete(cfg.action_dim)
+            if resolved_action_space.__class__.__name__ != "Discrete":
+                raise NotImplementedError(
+                    "VITA currently supports Discrete actions only."
+                )
+            if int(resolved_action_space.n) != int(cfg.action_dim):
+                raise ValueError("action_space.n must match cfg.action_dim")
+            # Match MAPPO initialization order: actor base, action layer, critic.
+            self.action_layer = ACTLayer(
+                resolved_action_space,
+                cfg.hidden_dim,
+                cfg.use_orthogonal,
+                cfg.policy_gain,
+                self._mappo_args,
+            )
+            self.policy_head = self.action_layer.action_out.linear
+        if cfg.recurrent_backbone:
+            self.critic_encoder = FeatureEncoder(
+                cfg.state_dim, cfg.hidden_dim, **encoder_options
+            )
+            self.mappo_critic = None
+        else:
+            # Keep the centralized critic on MAPPO's native implementation.
+            self.critic_encoder = None
+            self.mappo_critic = R_Critic(
+                self._mappo_args, [int(cfg.state_dim)]
+            )
+        feedforward_backbone_rng_state = (
+            torch.get_rng_state() if not cfg.recurrent_backbone else None
         )
         self.comm_encoder = FeatureEncoder(
             cfg.obs_dim, cfg.hidden_dim, **encoder_options
@@ -334,6 +387,14 @@ class VITAAgent(torch.nn.Module):
         self.residual = GatedResidualBlock(cfg.hidden_dim)
         self.neighbor_norm = torch.nn.LayerNorm(cfg.hidden_dim)
         self.comm_dropout = torch.nn.Dropout(cfg.comm_dropout)
+        # MAPPO's policy head sees LayerNorm'd encoder features. Feed-forward VITA
+        # still fuses communication after that LayerNorm, so the residual must
+        # consume a similarly scaled communication vector or comm dominates self.
+        self.comm_feat_norm = (
+            torch.nn.Identity()
+            if cfg.recurrent_backbone
+            else torch.nn.LayerNorm(cfg.hidden_dim)
+        )
         if cfg.recurrent_backbone:
             critic_hidden = max(cfg.hidden_dim, 256)
             self.critic_mlp = torch.nn.Sequential(
@@ -343,21 +404,13 @@ class VITAAgent(torch.nn.Module):
                 torch.nn.ReLU(),
                 torch.nn.Linear(critic_hidden, cfg.hidden_dim),
             )
+            self.policy_head = torch.nn.Linear(cfg.hidden_dim, cfg.action_dim)
+            self.value_head = torch.nn.Linear(cfg.hidden_dim, 1)
+            self.action_layer = None
         else:
             # MAPPO applies its value head directly to the feed-forward base.
             self.critic_mlp = torch.nn.Identity()
-        self.policy_head = torch.nn.Linear(cfg.hidden_dim, cfg.action_dim)
-        self.value_head = torch.nn.Linear(cfg.hidden_dim, 1)
-        if not cfg.recurrent_backbone:
-            init_method = (
-                torch.nn.init.orthogonal_
-                if cfg.use_orthogonal
-                else torch.nn.init.xavier_uniform_
-            )
-            init_method(self.policy_head.weight, gain=float(cfg.policy_gain))
-            torch.nn.init.zeros_(self.policy_head.bias)
-            init_method(self.value_head.weight, gain=1.0)
-            torch.nn.init.zeros_(self.value_head.bias)
+            self.value_head = self.mappo_critic.v_out
         self.prior_norm = torch.nn.LayerNorm(cfg.hidden_dim)
         self.prior_predictor = torch.nn.Sequential(
             torch.nn.Linear(cfg.hidden_dim, cfg.hidden_dim),
@@ -366,11 +419,57 @@ class VITAAgent(torch.nn.Module):
         )
         torch.nn.init.zeros_(self.prior_predictor[-1].weight)
         torch.nn.init.zeros_(self.prior_predictor[-1].bias)
+        if feedforward_backbone_rng_state is not None:
+            # Auxiliary communication modules must not change the MAPPO
+            # rollout/minibatch random stream for paired feed-forward runs.
+            torch.set_rng_state(feedforward_backbone_rng_state)
         self.comm_enabled = True
         self.comm_strength = 0.0
         self.trust_strength = 0.0
 
+    def to(self, *args, **kwargs):
+        module = super().to(*args, **kwargs)
+        if self.mappo_critic is not None:
+            parameter = next(self.mappo_critic.parameters())
+            self.mappo_critic.tpdv = {
+                "dtype": torch.float32,
+                "device": parameter.device,
+            }
+        return module
+
     def load_state_dict(self, state_dict, strict: bool = True):
+        if not self.cfg.recurrent_backbone:
+            state_dict = state_dict.copy()
+
+            def migrate_encoder(source_prefix, target_prefix):
+                suffix_map = {
+                    "feature_norm.": "feature_norm.",
+                    "mlp.0.": "mlp.fc1.0.",
+                    "mlp.2.": "mlp.fc1.2.",
+                }
+                for index in range(max(0, int(self.cfg.layer_n))):
+                    suffix_map[f"mlp.{3 + 3 * index}."] = f"mlp.fc2.{index}.0."
+                    suffix_map[f"mlp.{5 + 3 * index}."] = f"mlp.fc2.{index}.2."
+                for source_suffix, target_suffix in suffix_map.items():
+                    for ending in ("weight", "bias"):
+                        old_key = source_prefix + source_suffix + ending
+                        if old_key in state_dict:
+                            new_key = target_prefix + target_suffix + ending
+                            state_dict[new_key] = state_dict.pop(old_key)
+
+            migrate_encoder("actor_encoder.", "actor_encoder.mappo_base.")
+            migrate_encoder("comm_encoder.", "comm_encoder.mappo_base.")
+            migrate_encoder("critic_encoder.", "mappo_critic.base.")
+            for suffix in ("weight", "bias"):
+                policy_key = "policy_head." + suffix
+                action_key = "action_layer.action_out.linear." + suffix
+                if policy_key in state_dict and action_key not in state_dict:
+                    state_dict[action_key] = state_dict[policy_key]
+                value_key = "value_head." + suffix
+                critic_value_key = "mappo_critic.v_out." + suffix
+                if value_key in state_dict and critic_value_key not in state_dict:
+                    state_dict[critic_value_key] = state_dict[value_key]
+
         has_trust = any(key.startswith("trust_predictor.") for key in state_dict)
         has_utility_head = any(key.startswith("trust_predictor.utility_head.") for key in state_dict)
         has_node_head = any(key.startswith("trust_predictor.node_head.") for key in state_dict)
@@ -875,6 +974,18 @@ class VITAAgent(torch.nn.Module):
             mask.scatter_(dim=-1, index=idx, value=False)
         return logits.masked_fill(mask, -1e9)
 
+    def _policy_distribution(
+        self,
+        features: torch.Tensor,
+        avail_actions: torch.Tensor | None,
+    ):
+        if self.action_layer is not None:
+            return self.action_layer.action_out(features, avail_actions)
+        logits = self._mask_logits(self.policy_head(features), avail_actions)
+        return Categorical(logits=logits)
+
+    def _policy_logits(self, features, avail_actions):
+        return self._policy_distribution(features, avail_actions).logits
     def _compute_consistency_score(
         self,
         self_feat: torch.Tensor,
@@ -1282,7 +1393,7 @@ class VITAAgent(torch.nn.Module):
             valid_mask=base_trust_mask,
         )
         base_policy_input = self.residual(self_feat, base_comm, self.comm_enabled, self.comm_strength)
-        base_logits = self._mask_logits(self.policy_head(base_policy_input), avail_actions)
+        base_logits = self._policy_logits(base_policy_input, avail_actions)
         base_logp = torch.log_softmax(base_logits, dim=-1)
         base_prob = torch.softmax(base_logits, dim=-1)
 
@@ -1308,7 +1419,7 @@ class VITAAgent(torch.nn.Module):
             valid_mask=trust_batch.reshape(B * K, K, 1),
         )
         policy_flat = self.residual(self_batch, comm_flat, self.comm_enabled, self.comm_strength)
-        logits_flat = self._mask_logits(self.policy_head(policy_flat), None if avail_actions is None else avail_actions.unsqueeze(1).expand(B, K, -1).reshape(B * K, -1))
+        logits_flat = self._policy_logits(policy_flat, None if avail_actions is None else avail_actions.unsqueeze(1).expand(B, K, -1).reshape(B * K, -1))
         logp_flat = torch.log_softmax(logits_flat, dim=-1)
         utility_scores = (base_prob.unsqueeze(1) * (base_logp.unsqueeze(1) - logp_flat.view(B, K, -1))).sum(dim=-1).abs()
         utility_scores = utility_scores * base_comm_mask.squeeze(-1)
@@ -1555,6 +1666,14 @@ class VITAAgent(torch.nn.Module):
                 "recovered_drop_ratio": zero,
                 "attention_entropy": zero,
                 "online_self_attention_mean": zero,
+                "online_availability_mean": zero,
+                "online_clean_message_availability": zero,
+                "online_attacked_node_availability": zero,
+                "online_recoverable_link_availability": zero,
+                "online_recoverable_link_recovery_weight": zero,
+                "online_edge_posterior_attacked_mean": zero,
+                "online_edge_posterior_clean_mean": zero,
+                "online_edge_posterior_gap": zero,
                 "edge_reliability": edge_zeros,
                 "edge_allocation": edge_zeros,
                 "edge_utility": edge_zeros,
@@ -2036,6 +2155,13 @@ class VITAAgent(torch.nn.Module):
                 > float(self.cfg.online_min_total_availability)
             ).to(comm_feat.dtype)
             comm_feat = comm_feat * has_usable_message
+        has_aggregate_neighbor = (
+            aggregate_mask.sum(dim=1) > 1e-6
+        ).to(comm_feat.dtype)
+        comm_feat = self.comm_feat_norm(comm_feat)
+        # LayerNorm has a learnable bias, so enforce the empty-neighborhood
+        # invariant after normalization as well as inside the GAT.
+        comm_feat = comm_feat * has_aggregate_neighbor
         comm_feat = self.comm_dropout(comm_feat)
         attention_entropy = attention_debug["attention_entropy_per_receiver"].mean()
         online_self_attention_mean = attention_debug[
@@ -2058,9 +2184,11 @@ class VITAAgent(torch.nn.Module):
                     return_debug=True,
                 )
             )
-            fixed_route_received_comm_feat = self.comm_dropout(
+            fixed_route_received_comm_feat = self.comm_feat_norm(
                 fixed_route_received_comm_feat
             )
+            fixed_route_received_comm_feat = fixed_route_received_comm_feat * has_aggregate_neighbor
+            fixed_route_received_comm_feat = self.comm_dropout(fixed_route_received_comm_feat)
             recovery_content_attention_l1_per_receiver = (
                 attention_debug["edge_attention_weight"]
                 - received_attention_debug["edge_attention_weight"]
@@ -2685,6 +2813,13 @@ class VITAAgent(torch.nn.Module):
         rnn_states_critic: torch.Tensor,
         masks: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
+        if self.mappo_critic is not None:
+            values, next_critic = self.mappo_critic(
+                state,
+                rnn_states_critic.unsqueeze(1),
+                masks,
+            )
+            return values, next_critic.squeeze(1)
         critic_feat, next_critic = self.critic_encoder(state.unsqueeze(1), rnn_states_critic.unsqueeze(0), masks)
         critic_feat = self.critic_mlp(critic_feat)
         values = self.value_head(critic_feat)
@@ -2753,7 +2888,7 @@ class VITAAgent(torch.nn.Module):
             comm_out,
             belief_out,
         )
-        return self._mask_logits(self.policy_head(fused), avail_actions)
+        return self._policy_logits(fused, avail_actions)
 
     def act(
         self,
@@ -2811,7 +2946,8 @@ class VITAAgent(torch.nn.Module):
         )
 
         fused, belief_debug = self._belief_route(self_feat, comm_out["comm_feat"], comm_out, belief_out)
-        logits = self._mask_logits(self.policy_head(fused), avail_actions)
+        dist = self._policy_distribution(fused, avail_actions)
+        logits = dist.logits
         sampled_value_indices = torch.full(
             (self_feat.size(0), 1),
             -1,
@@ -2862,8 +2998,8 @@ class VITAAgent(torch.nn.Module):
                 masked_comm_out,
                 belief_out,
             )
-            sampled_value_masked_logits = self._mask_logits(
-                self.policy_head(masked_fused), avail_actions
+            sampled_value_masked_logits = self._policy_logits(
+                masked_fused, avail_actions
             )
         recovery_content_action_kl = torch.zeros(
             self_feat.size(0), 1, device=self_feat.device, dtype=self_feat.dtype
@@ -2875,8 +3011,8 @@ class VITAAgent(torch.nn.Module):
             fixed_route_fused, _ = self._belief_route(
                 self_feat, fixed_route_comm_feat, comm_out, belief_out
             )
-            fixed_route_logits = self._mask_logits(
-                self.policy_head(fixed_route_fused), avail_actions
+            fixed_route_logits = self._policy_logits(
+                fixed_route_fused, avail_actions
             )
             current_log_prob = F.log_softmax(logits, dim=-1)
             fixed_route_log_prob = F.log_softmax(fixed_route_logits, dim=-1)
@@ -2890,12 +3026,15 @@ class VITAAgent(torch.nn.Module):
             recovery_content_comm_delta_norm = (
                 comm_out["comm_feat"] - fixed_route_comm_feat
             ).norm(dim=-1, keepdim=True)
-        dist = Categorical(logits=logits)
-        if deterministic:
-            actions = torch.argmax(logits, dim=-1, keepdim=True)
+        if self.action_layer is not None:
+            actions = dist.mode() if deterministic else dist.sample()
+            log_probs = dist.log_probs(actions)
         else:
-            actions = dist.sample().unsqueeze(-1)
-        log_probs = dist.log_prob(actions.squeeze(-1)).unsqueeze(-1)
+            if deterministic:
+                actions = torch.argmax(logits, dim=-1, keepdim=True)
+            else:
+                actions = dist.sample().unsqueeze(-1)
+            log_probs = dist.log_prob(actions.squeeze(-1)).unsqueeze(-1)
         sampled_value_masked_log_probs = torch.zeros_like(log_probs)
         sampled_value_log_prob_delta = torch.zeros_like(log_probs)
         if sampled_value_masked_logits is not None:
@@ -3003,9 +3142,11 @@ class VITAAgent(torch.nn.Module):
         )
 
         fused, belief_debug = self._belief_route(self_feat, comm_out["comm_feat"], comm_out, belief_out)
-        logits = self._mask_logits(self.policy_head(fused), avail_actions)
-        dist = Categorical(logits=logits)
-        log_probs = dist.log_prob(actions.squeeze(-1)).unsqueeze(-1)
+        dist = self._policy_distribution(fused, avail_actions)
+        if self.action_layer is not None:
+            log_probs = dist.log_probs(actions)
+        else:
+            log_probs = dist.log_prob(actions.squeeze(-1)).unsqueeze(-1)
         entropy = dist.entropy().unsqueeze(-1)
 
         values, next_critic = self._critic_forward(state, rnn_states_critic, masks)

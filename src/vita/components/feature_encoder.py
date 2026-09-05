@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from typing import Callable, Tuple
+from types import SimpleNamespace
+from typing import Tuple
 
 import torch
 import torch.nn as nn
+from onpolicy.algorithms.utils.mlp import MLPBase
 
 
 class FeatureEncoder(nn.Module):
@@ -23,6 +25,7 @@ class FeatureEncoder(nn.Module):
         super().__init__()
         self.recurrent = bool(recurrent)
         self.feature_norm = None
+        self.mappo_base = None
         if self.recurrent:
             # Preserve the frozen canonical VITA encoder exactly.
             self.mlp = nn.Sequential(
@@ -32,35 +35,18 @@ class FeatureEncoder(nn.Module):
                 nn.ReLU(),
             )
         else:
-            self.feature_norm = (
-                nn.LayerNorm(input_dim) if feature_normalization else None
+            args = SimpleNamespace(
+                use_feature_normalization=bool(feature_normalization),
+                use_orthogonal=bool(orthogonal),
+                use_ReLU=bool(use_relu),
+                stacked_frames=1,
+                layer_N=int(layer_n),
+                hidden_size=int(hidden_dim),
             )
-            activation: Callable[[], nn.Module] = nn.ReLU if use_relu else nn.Tanh
-            init_method = (
-                nn.init.orthogonal_ if orthogonal else nn.init.xavier_uniform_
-            )
-            gain = nn.init.calculate_gain("relu" if use_relu else "tanh")
-
-            def initialized_linear(in_features: int) -> nn.Linear:
-                layer = nn.Linear(in_features, hidden_dim)
-                init_method(layer.weight, gain=gain)
-                nn.init.zeros_(layer.bias)
-                return layer
-
-            layers = [
-                initialized_linear(input_dim),
-                activation(),
-                nn.LayerNorm(hidden_dim),
-            ]
-            for _ in range(max(0, int(layer_n))):
-                layers.extend(
-                    (
-                        initialized_linear(hidden_dim),
-                        activation(),
-                        nn.LayerNorm(hidden_dim),
-                    )
-                )
-            self.mlp = nn.Sequential(*layers)
+            # Use the exact MAPPO feed-forward base rather than maintaining a
+            # numerically similar VITA copy.
+            self.mappo_base = MLPBase(args, [int(input_dim)])
+            self.mlp = None
         self.gru = (
             nn.GRU(hidden_dim, hidden_dim, batch_first=True)
             if self.recurrent
@@ -83,9 +69,11 @@ class FeatureEncoder(nn.Module):
             seq = seq.unsqueeze(1)
         B, T, D = seq.shape
         x = seq.view(B * T, D)
-        if self.feature_norm is not None:
-            x = self.feature_norm(x)
-        x = self.mlp(x).view(B, T, -1)
+        if self.recurrent:
+            x = self.mlp(x)
+        else:
+            x = self.mappo_base(x)
+        x = x.view(B, T, -1)
         if not self.recurrent:
             # Preserve the runner API without carrying temporal policy state.
             next_hidden = torch.zeros(

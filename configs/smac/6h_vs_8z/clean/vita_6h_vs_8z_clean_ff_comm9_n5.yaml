@@ -134,7 +134,7 @@ train:
   value_loss_coef: 1.0
   huber_delta: 10.0
   data_chunk_length: 10
-  use_value_active_masks: true
+  use_value_active_masks: false
   use_policy_active_masks: true
   use_proper_time_limits: false
   use_linear_lr_decay: false

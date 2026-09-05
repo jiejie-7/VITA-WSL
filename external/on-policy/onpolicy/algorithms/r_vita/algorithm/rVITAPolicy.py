@@ -288,7 +288,7 @@ class R_VITAPolicy:
             ),
         )
 
-        self.agent = VITAAgent(agent_cfg).to(device)
+        self.agent = VITAAgent(agent_cfg, action_space=act_space).to(device)
         freeze_message_representation = bool(
             getattr(args, "vita_freeze_message_representation", False)
         ) or agent_cfg.enable_online_spatiotemporal_attribution
@@ -338,17 +338,21 @@ class R_VITAPolicy:
                 self.agent.receiver_threshold_router.parameters(),
                 self.agent.message_recovery.parameters(),
                 self.agent.neighbor_norm.parameters(),
+                self.agent.comm_feat_norm.parameters(),
                 self.agent.policy_head.parameters(),
             )
             if parameter.requires_grad
         ]
-        critic_params = list(
-            chain(
-                self.agent.critic_encoder.parameters(),
-                self.agent.critic_mlp.parameters(),
-                self.agent.value_head.parameters(),
+        if self.agent.mappo_critic is not None:
+            critic_params = list(self.agent.mappo_critic.parameters())
+        else:
+            critic_params = list(
+                chain(
+                    self.agent.critic_encoder.parameters(),
+                    self.agent.critic_mlp.parameters(),
+                    self.agent.value_head.parameters(),
+                )
             )
-        )
 
         self.actor_optimizer = torch.optim.Adam(
             actor_params, lr=self.lr, eps=self.opti_eps, weight_decay=self.weight_decay
@@ -850,6 +854,9 @@ class R_VITAPolicy:
                 "recovery_confidence_mean": float(eval_out["recovery_confidence_mean"].item()),
                 "recovery_active_ratio": float(eval_out["recovery_active_ratio"].item()),
                 "recovered_drop_ratio": float(eval_out["recovered_drop_ratio"].item()),
+                "residual_comm_ratio": float(eval_out["residual_comm_ratio"].item()),
+                "residual_gate_mean": float(eval_out["residual_gate_mean"].item()),
+                "residual_gate_max": float(eval_out["residual_gate_max"].item()),
             }
 
             if self._use_policy_active_masks and active_masks is not None:
@@ -916,6 +923,9 @@ class R_VITAPolicy:
             "edge_attack_rate",
             "comm_strength",
             "trust_strength",
+            "residual_comm_ratio",
+            "residual_gate_mean",
+            "residual_gate_max",
         )
         core_metric_lists = {name: [] for name in core_metric_names}
 

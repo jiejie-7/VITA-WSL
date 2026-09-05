@@ -2,6 +2,9 @@ from pathlib import Path
 
 import torch
 
+from onpolicy.algorithms.r_mappo.algorithm.r_actor_critic import R_Critic
+from onpolicy.algorithms.utils.act import ACTLayer
+from onpolicy.algorithms.utils.mlp import MLPBase
 from src.algorithms.onpolicy_baseline import build_onpolicy_smac_args
 from src.vita import VITAAgent, VITAAgentConfig
 from src.vita.components import FeatureEncoder
@@ -27,8 +30,10 @@ def test_feedforward_encoder_uses_mappo_normalization_and_initialization() -> No
     torch.manual_seed(0)
     encoder = FeatureEncoder(4, 8, recurrent=False)
 
-    assert isinstance(encoder.feature_norm, torch.nn.LayerNorm)
-    linears = [module for module in encoder.mlp if isinstance(module, torch.nn.Linear)]
+    assert isinstance(encoder.mappo_base, MLPBase)
+    assert isinstance(encoder.mappo_base.feature_norm, torch.nn.LayerNorm)
+    linears = [encoder.mappo_base.mlp.fc1[0]]
+    linears.extend(block[0] for block in encoder.mappo_base.mlp.fc2)
     assert len(linears) == 2
     for layer in linears:
         torch.testing.assert_close(layer.bias, torch.zeros_like(layer.bias))
@@ -50,9 +55,13 @@ def test_vita_agent_switches_all_feature_encoders() -> None:
     )
 
     assert not agent.actor_encoder.recurrent
-    assert not agent.critic_encoder.recurrent
+    assert agent.critic_encoder is None
     assert not agent.comm_encoder.recurrent
+    assert isinstance(agent.actor_encoder.mappo_base, MLPBase)
+    assert isinstance(agent.action_layer, ACTLayer)
+    assert isinstance(agent.mappo_critic, R_Critic)
     assert isinstance(agent.critic_mlp, torch.nn.Identity)
+    assert isinstance(agent.comm_feat_norm, torch.nn.LayerNorm)
     expected = torch.eye(3) * 0.01**2
     torch.testing.assert_close(
         agent.policy_head.weight @ agent.policy_head.weight.T,

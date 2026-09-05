@@ -269,6 +269,9 @@ class R_VITA:
             "edge_attack_rate": 0.0,
             "comm_strength": 0.0,
             "trust_strength": 0.0,
+            "residual_comm_ratio": 0.0,
+            "residual_gate_mean": 0.0,
+            "residual_gate_max": 0.0,
         }
 
         for _ in range(self.ppo_epoch):
