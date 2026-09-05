@@ -8,6 +8,7 @@ import torch
 from robust_comm_attack import (
     EpisodeAttackMixConfig,
     sample_budgeted_mask,
+    sample_disjoint_budgeted_masks,
     sample_episode_attack_scales,
 )
 try:
@@ -725,25 +726,17 @@ class SMACRunner(Runner):
         if attack_scale is None:
             attack_scale = np.ones(n_envs, dtype=np.float32)
         attack_scale = np.asarray(attack_scale, dtype=np.float32)
-        drop = self._vita_sample_budgeted_mask(
+        rng = self._vita_joint_attack_rng(eval_mode=eval_mode)
+        drop, stale, perturb = sample_disjoint_budgeted_masks(
+            rng,
             valid,
-            self._vita_edge_attack_drop_budget * attack_scale,
-            eval_mode=eval_mode,
-        )
-        remaining = valid & (~drop)
-        stale = self._vita_sample_budgeted_mask(
-            remaining,
-            self._vita_edge_attack_stale_budget * attack_scale,
-            eval_mode=eval_mode,
-        )
-        remaining = remaining & (~stale)
-        perturb = self._vita_sample_budgeted_mask(
-            remaining,
-            self._vita_edge_attack_perturb_budget * attack_scale,
-            eval_mode=eval_mode,
+            (
+                self._vita_edge_attack_drop_budget * attack_scale,
+                self._vita_edge_attack_stale_budget * attack_scale,
+                self._vita_edge_attack_perturb_budget * attack_scale,
+            ),
         )
 
-        rng = self._vita_joint_attack_rng(eval_mode=eval_mode)
         if rng is not None and perturb.any():
             if self._vita_joint_attack_protocol in {
                 SHARED_ATTACK_PROTOCOL_V1,

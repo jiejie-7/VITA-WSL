@@ -129,6 +129,51 @@ def sample_budgeted_mask(rng, valid_mask, budget):
     return output
 
 
+def sample_disjoint_budgeted_masks(rng, valid_mask, budgets):
+    """Sample disjoint masks whose budgets refer to the original valid set."""
+    valid = np.asarray(valid_mask, dtype=bool)
+    if valid.ndim < 2:
+        raise ValueError("valid_mask must include batch and item dimensions")
+
+    batch_size = valid.shape[0]
+    budget_columns = []
+    for budget in budgets:
+        values = np.asarray(budget, dtype=np.float64)
+        if values.ndim == 0:
+            values = np.full(batch_size, float(values), dtype=np.float64)
+        else:
+            values = values.reshape(-1)
+            if values.size != batch_size:
+                raise ValueError(
+                    "each budget must be scalar or contain one value per batch item"
+                )
+        budget_columns.append(np.clip(values, 0.0, 1.0))
+
+    if not budget_columns:
+        return tuple()
+    budget_matrix = np.stack(budget_columns, axis=1)
+    if np.any(budget_matrix.sum(axis=1) > 1.0 + 1e-8):
+        raise ValueError("disjoint attack budgets must sum to at most 1 per batch item")
+
+    original_counts = valid.reshape(batch_size, -1).sum(axis=1).astype(np.float64)
+    remaining = valid.copy()
+    outputs = []
+    for target_budget in budget_columns:
+        remaining_counts = (
+            remaining.reshape(batch_size, -1).sum(axis=1).astype(np.float64)
+        )
+        conditional_budget = np.divide(
+            original_counts * target_budget,
+            remaining_counts,
+            out=np.zeros(batch_size, dtype=np.float64),
+            where=remaining_counts > 0.0,
+        )
+        sampled = sample_budgeted_mask(rng, remaining, conditional_budget)
+        outputs.append(sampled)
+        remaining &= ~sampled
+    return tuple(outputs)
+
+
 class JointMessageAttackSampler:
     """Generate replayable attack masks without depending on an RL framework."""
 
@@ -186,15 +231,13 @@ class JointMessageAttackSampler:
             valid = valid & active[:, None, None]
         rng = self._rng(test_mode)
 
-        drop = sample_budgeted_mask(
+        drop, perturb = sample_disjoint_budgeted_masks(
             rng,
             valid,
-            np.asarray(attack_scale) * self.config.edge_drop_budget,
-        )
-        perturb = sample_budgeted_mask(
-            rng,
-            valid & ~drop,
-            np.asarray(attack_scale) * self.config.edge_perturb_budget,
+            (
+                np.asarray(attack_scale) * self.config.edge_drop_budget,
+                np.asarray(attack_scale) * self.config.edge_perturb_budget,
+            ),
         )
         direction_seed = rng.randint(
             0,

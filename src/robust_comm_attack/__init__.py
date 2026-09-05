@@ -14,6 +14,7 @@ from .protocol import (
     legacy_cyclic_relative_delta,
     relative_direction_delta,
     sample_budgeted_mask,
+    sample_disjoint_budgeted_masks,
     sample_episode_attack_scales,
     seeded_edge_directions,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "legacy_cyclic_relative_delta",
     "relative_direction_delta",
     "sample_budgeted_mask",
+    "sample_disjoint_budgeted_masks",
     "sample_episode_attack_scales",
     "seeded_edge_directions",
 ]

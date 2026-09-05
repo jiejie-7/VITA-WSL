@@ -10,6 +10,7 @@ from robust_comm_attack import (
     JointAttackConfig,
     JointMessageAttackSampler,
     sample_budgeted_mask,
+    sample_disjoint_budgeted_masks,
     sample_episode_attack_scales,
 )
 from src.algorithms.onpolicy_baseline import build_onpolicy_smac_args
@@ -70,6 +71,43 @@ def test_vector_budget_supports_clean_and_per_environment_loads():
         np.asarray([0.0, 0.2, 0.5], dtype=np.float32),
     )
     assert np.array_equal(mask.sum(axis=1), np.asarray([0, 2, 5]))
+
+
+def test_disjoint_link_budgets_are_marginal_to_original_valid_edges():
+    batch_size = 50_000
+    valid = np.ones((batch_size, 10), dtype=bool)
+    scales = sample_episode_attack_scales(
+        np.random.RandomState(29),
+        batch_size,
+        EpisodeAttackMixConfig(
+            mode="mixed",
+            clean_episode_prob=0.2,
+            scale_min=0.5,
+            scale_max=1.5,
+        ),
+    )
+    drop, perturb = sample_disjoint_budgeted_masks(
+        np.random.RandomState(31),
+        valid,
+        (0.15 * scales, 0.15 * scales),
+    )
+
+    expected = 0.15 * float(scales.mean())
+    assert abs(float(drop.mean()) - expected) < 0.002
+    assert abs(float(perturb.mean()) - expected) < 0.002
+    assert not np.any(drop & perturb)
+
+
+def test_disjoint_link_budgets_reject_overallocation():
+    try:
+        sample_disjoint_budgeted_masks(
+            np.random.RandomState(37),
+            np.ones((2, 5), dtype=bool),
+            (0.7, 0.4),
+        )
+    except ValueError:
+        return
+    raise AssertionError("overallocated disjoint budgets must be rejected")
 
 
 def test_joint_sampler_applies_episode_scale_to_node_and_link_budgets():
