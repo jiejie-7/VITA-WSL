@@ -5,7 +5,11 @@ from pathlib import Path
 import numpy as np
 from functools import reduce
 import torch
-from robust_comm_attack import sample_budgeted_mask
+from robust_comm_attack import (
+    EpisodeAttackMixConfig,
+    sample_budgeted_mask,
+    sample_episode_attack_scales,
+)
 try:
     import wandb  # type: ignore
 except ImportError:  # pragma: no cover
@@ -82,6 +86,9 @@ class SMACRunner(Runner):
         self._vita_joint_train_rng = None
         self._vita_joint_eval_rng = None
         self._vita_node_attack_senders = None
+        self._vita_attack_mix_config = EpisodeAttackMixConfig()
+        self._vita_train_attack_scales = None
+        self._vita_eval_attack_scales = None
         self._vita_node_attack_enable = False
         self._vita_node_attack_budget = 0.0
         self._vita_edge_attack_enable = False
@@ -149,6 +156,12 @@ class SMACRunner(Runner):
             )
             self._vita_edge_attack_perturb_scale = float(
                 max(0.0, getattr(self.all_args, "vita_edge_attack_perturb_scale", 0.0))
+            )
+            self._vita_attack_mix_config = EpisodeAttackMixConfig(
+                mode=getattr(self.all_args, "vita_attack_training_mode", "fixed"),
+                clean_episode_prob=getattr(self.all_args, "vita_attack_clean_episode_prob", 0.0),
+                scale_min=getattr(self.all_args, "vita_attack_scale_min", 1.0),
+                scale_max=getattr(self.all_args, "vita_attack_scale_max", 1.0),
             )
             self._vita_joint_attack_protocol, self._vita_shared_attack_operator = validate_shared_attack_config(
                 getattr(self.all_args, "vita_joint_attack_protocol", "legacy"),
@@ -604,16 +617,33 @@ class SMACRunner(Runner):
     def _vita_joint_attack_rng(self, *, eval_mode: bool = False):
         return self._vita_joint_eval_rng if eval_mode else self._vita_joint_train_rng
 
-    def _vita_sample_budgeted_mask(self, valid_mask, budget: float, *, eval_mode: bool = False):
-        """Sample an expected-budget mask over each environment's valid items."""
-        valid = np.asarray(valid_mask, dtype=bool)
-        budget = float(np.clip(budget, 0.0, 1.0))
-        rng = self._vita_joint_attack_rng(eval_mode=eval_mode)
-        if rng is None or budget <= 0.0 or valid.size == 0:
-            return np.zeros_like(valid, dtype=bool)
-        return sample_budgeted_mask(rng, valid, budget)
+    def _vita_sample_episode_attack_scales(self, n_envs: int):
+        rng = self._vita_joint_attack_rng(eval_mode=False)
+        if rng is None:
+            return np.ones(int(n_envs), dtype=np.float32)
+        return sample_episode_attack_scales(
+            rng,
+            int(n_envs),
+            self._vita_attack_mix_config,
+        )
 
-    def _vita_sample_node_attack_senders(self, n_envs: int, *, alive=None, eval_mode: bool = False):
+    def _vita_sample_budgeted_mask(self, valid_mask, budget, *, eval_mode: bool = False):
+        """Sample an expected-budget mask over each environment batch item."""
+        valid = np.asarray(valid_mask, dtype=bool)
+        budget_array = np.asarray(budget, dtype=np.float64)
+        rng = self._vita_joint_attack_rng(eval_mode=eval_mode)
+        if rng is None or not np.any(budget_array > 0.0) or valid.size == 0:
+            return np.zeros_like(valid, dtype=bool)
+        return sample_budgeted_mask(rng, valid, budget_array)
+
+    def _vita_sample_node_attack_senders(
+        self,
+        n_envs: int,
+        *,
+        alive=None,
+        attack_scale=None,
+        eval_mode: bool = False,
+    ):
         if (not self._vita_node_attack_enable) or self._vita_node_attack_budget <= 0.0:
             return np.zeros((n_envs, self.num_agents), dtype=bool)
         if alive is None:
@@ -623,9 +653,12 @@ class SMACRunner(Runner):
             if valid.ndim == 3 and valid.shape[-1] == 1:
                 valid = valid[..., 0]
             valid = valid > 0.5
+        if attack_scale is None:
+            attack_scale = np.ones(n_envs, dtype=np.float32)
+        budgets = self._vita_node_attack_budget * np.asarray(attack_scale, dtype=np.float32)
         return self._vita_sample_budgeted_mask(
             valid,
-            self._vita_node_attack_budget,
+            budgets,
             eval_mode=eval_mode,
         )
 
@@ -673,7 +706,13 @@ class SMACRunner(Runner):
         )
         return gathered * node_labels
 
-    def _vita_sample_joint_link_effects(self, neighbor_masks, *, eval_mode: bool = False):
+    def _vita_sample_joint_link_effects(
+        self,
+        neighbor_masks,
+        *,
+        attack_scale=None,
+        eval_mode: bool = False,
+    ):
         valid = np.asarray(neighbor_masks, dtype=np.float32) > 0.5
         drop = np.zeros_like(valid, dtype=bool)
         stale = np.zeros_like(valid, dtype=bool)
@@ -682,21 +721,25 @@ class SMACRunner(Runner):
         if not self._vita_edge_attack_enable:
             return drop.astype(np.float32), stale.astype(np.float32), perturb.astype(np.float32), noise
 
+        n_envs = valid.shape[0]
+        if attack_scale is None:
+            attack_scale = np.ones(n_envs, dtype=np.float32)
+        attack_scale = np.asarray(attack_scale, dtype=np.float32)
         drop = self._vita_sample_budgeted_mask(
             valid,
-            self._vita_edge_attack_drop_budget,
+            self._vita_edge_attack_drop_budget * attack_scale,
             eval_mode=eval_mode,
         )
         remaining = valid & (~drop)
         stale = self._vita_sample_budgeted_mask(
             remaining,
-            self._vita_edge_attack_stale_budget,
+            self._vita_edge_attack_stale_budget * attack_scale,
             eval_mode=eval_mode,
         )
         remaining = remaining & (~stale)
         perturb = self._vita_sample_budgeted_mask(
             remaining,
-            self._vita_edge_attack_perturb_budget,
+            self._vita_edge_attack_perturb_budget * attack_scale,
             eval_mode=eval_mode,
         )
 
@@ -1220,6 +1263,8 @@ class SMACRunner(Runner):
 
             comm_drop_ratios = []
             comm_stale_ratios = []
+            attack_scale_means = []
+            clean_episode_ratios = []
             critic_info_drop_ratios = []
             critic_info_stale_ratios = []
             critic_info_stale_steps = []
@@ -1227,6 +1272,11 @@ class SMACRunner(Runner):
             for step in range(self.episode_length):
                 # Sample actions
                 if self._uses_neighbor_comm():
+                    if self._vita_train_attack_scales is not None:
+                        attack_scale_means.append(float(np.mean(self._vita_train_attack_scales)))
+                        clean_episode_ratios.append(
+                            float(np.mean(self._vita_train_attack_scales <= 0.0))
+                        )
                     (
                         values,
                         actions,
@@ -1432,6 +1482,10 @@ class SMACRunner(Runner):
                 json_metrics["incre_win_rate"] = float(incre_win_rate)
             if comm_drop_ratios:
                 json_metrics["comm_drop_ratio"] = float(np.mean(comm_drop_ratios))
+            if attack_scale_means:
+                json_metrics["attack_scale_mean"] = float(np.mean(attack_scale_means))
+            if clean_episode_ratios:
+                json_metrics["clean_episode_ratio"] = float(np.mean(clean_episode_ratios))
             if comm_stale_ratios:
                 json_metrics["comm_stale_ratio"] = float(np.mean(comm_stale_ratios))
             if critic_info_drop_ratios:
@@ -1505,9 +1559,13 @@ class SMACRunner(Runner):
             self._vita_comm_malicious_senders = self._vita_sample_comm_malicious_senders(
                 self.n_rollout_threads, self.num_agents
             )
+            self._vita_train_attack_scales = self._vita_sample_episode_attack_scales(
+                self.n_rollout_threads
+            )
             self._vita_node_attack_senders = self._vita_sample_node_attack_senders(
                 self.n_rollout_threads,
                 alive=self._vita_alive,
+                attack_scale=self._vita_train_attack_scales,
                 eval_mode=False,
             )
             self._vita_train_sender_reputation = self._vita_new_sender_reputation(
@@ -1559,6 +1617,7 @@ class SMACRunner(Runner):
             )
             joint_drop, joint_stale, joint_perturb, joint_noise = self._vita_sample_joint_link_effects(
                 neighbor_masks,
+                attack_scale=self._vita_train_attack_scales,
                 eval_mode=False,
             )
             drop_edges = np.maximum(drop_edges, joint_drop)
@@ -1998,9 +2057,19 @@ class SMACRunner(Runner):
                         self._vita_comm_malicious_senders[idx] = False
                     else:
                         self._vita_comm_malicious_senders[idx] = sampled
+                    scale_sampler = getattr(self, "_vita_sample_episode_attack_scales", None)
+                    if callable(scale_sampler):
+                        sampled_scales = scale_sampler(int(idx.sum()))
+                    else:
+                        sampled_scales = np.ones(int(idx.sum()), dtype=np.float32)
+                    current_scales = getattr(self, "_vita_train_attack_scales", None)
+                    if current_scales is None or current_scales.shape != alive.shape[:1]:
+                        self._vita_train_attack_scales = np.ones(alive.shape[0], dtype=np.float32)
+                    self._vita_train_attack_scales[idx] = sampled_scales
                     node_sampled = self._vita_sample_node_attack_senders(
                         int(idx.sum()),
                         alive=alive[idx],
+                        attack_scale=sampled_scales,
                         eval_mode=False,
                     )
                     if self._vita_node_attack_senders is None or self._vita_node_attack_senders.shape != alive.shape:
@@ -2097,9 +2166,14 @@ class SMACRunner(Runner):
             eval_comm_malicious_senders = self._vita_sample_comm_malicious_senders(
                 self.n_eval_rollout_threads, self.num_agents
             )
+            self._vita_eval_attack_scales = np.ones(
+                self.n_eval_rollout_threads,
+                dtype=np.float32,
+            )
             eval_node_attack_senders = self._vita_sample_node_attack_senders(
                 self.n_eval_rollout_threads,
                 alive=eval_alive,
+                attack_scale=self._vita_eval_attack_scales,
                 eval_mode=True,
             )
             self._vita_eval_sender_reputation = self._vita_new_sender_reputation(
@@ -2162,6 +2236,7 @@ class SMACRunner(Runner):
                         )
                         joint_drop, joint_stale, joint_perturb, joint_noise = self._vita_sample_joint_link_effects(
                             neighbor_masks,
+                            attack_scale=self._vita_eval_attack_scales,
                             eval_mode=True,
                         )
                         neighbor_channel_masks = neighbor_channel_masks * (1.0 - joint_drop)
@@ -2359,9 +2434,11 @@ class SMACRunner(Runner):
                             eval_comm_malicious_senders[idx] = False
                         else:
                             eval_comm_malicious_senders[idx] = sampled
+                        self._vita_eval_attack_scales[idx] = 1.0
                         node_sampled = self._vita_sample_node_attack_senders(
                             int(idx.sum()),
                             alive=eval_alive[idx],
+                            attack_scale=self._vita_eval_attack_scales[idx],
                             eval_mode=True,
                         )
                         if eval_node_attack_senders is None or eval_node_attack_senders.shape != eval_alive.shape:

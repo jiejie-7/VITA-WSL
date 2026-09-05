@@ -96,6 +96,25 @@ def _append_vita_belief_router_args(args: List[str], model_cfg: Dict[str, Any]) 
         args += [f"--{cli_name}", str(_as_float(value, name=f"model.{long_key}"))]
 
 
+def _append_attack_training_args(args: List[str], model_cfg: Dict[str, Any]) -> None:
+    mode = str(model_cfg.get("attack_training_mode", "fixed")).strip().lower()
+    if mode not in {"fixed", "mixed"}:
+        raise ValueError(f"Expected model.attack_training_mode to be fixed or mixed, got {mode!r}")
+    args += ["--vita_attack_training_mode", mode]
+    args += [
+        "--vita_attack_clean_episode_prob",
+        str(_as_float(model_cfg.get("attack_clean_episode_prob", 0.0), name="model.attack_clean_episode_prob")),
+    ]
+    args += [
+        "--vita_attack_scale_min",
+        str(_as_float(model_cfg.get("attack_scale_min", 1.0), name="model.attack_scale_min")),
+    ]
+    args += [
+        "--vita_attack_scale_max",
+        str(_as_float(model_cfg.get("attack_scale_max", 1.0), name="model.attack_scale_max")),
+    ]
+
+
 def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[str]:
     env_cfg = cfg.get("env") or {}
     train_cfg = cfg.get("train") or {}
@@ -255,6 +274,7 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_edge_attack_stale_budget", str(_as_float(model_cfg.get("edge_attack_stale_budget", 0.0), name="model.edge_attack_stale_budget"))]
         args += ["--vita_edge_attack_perturb_budget", str(_as_float(model_cfg.get("edge_attack_perturb_budget", 0.0), name="model.edge_attack_perturb_budget"))]
         args += ["--vita_edge_attack_perturb_scale", str(_as_float(model_cfg.get("edge_attack_perturb_scale", 0.25), name="model.edge_attack_perturb_scale"))]
+        _append_attack_training_args(args, model_cfg)
         if bool(model_cfg.get("edge_attack_relative_perturb", False)):
             _flag_store_true(args, "vita_edge_attack_relative_perturb", True)
         args += ["--vita_joint_attack_protocol", str(model_cfg.get("joint_attack_protocol", "legacy"))]
@@ -366,6 +386,7 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_edge_attack_stale_budget", str(_as_float(model_cfg.get("edge_attack_stale_budget", 0.0), name="model.edge_attack_stale_budget"))]
         args += ["--vita_edge_attack_perturb_budget", str(_as_float(model_cfg.get("edge_attack_perturb_budget", 0.0), name="model.edge_attack_perturb_budget"))]
         args += ["--vita_edge_attack_perturb_scale", str(_as_float(model_cfg.get("edge_attack_perturb_scale", 0.25), name="model.edge_attack_perturb_scale"))]
+        _append_attack_training_args(args, model_cfg)
         if bool(model_cfg.get("edge_attack_relative_perturb", False)):
             _flag_store_true(args, "vita_edge_attack_relative_perturb", True)
         args += ["--vita_joint_attack_protocol", str(model_cfg.get("joint_attack_protocol", "legacy"))]
@@ -587,6 +608,7 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_edge_attack_stale_budget", str(_as_float(model_cfg.get("edge_attack_stale_budget", 0.0), name="model.edge_attack_stale_budget"))]
         args += ["--vita_edge_attack_perturb_budget", str(_as_float(model_cfg.get("edge_attack_perturb_budget", 0.0), name="model.edge_attack_perturb_budget"))]
         args += ["--vita_edge_attack_perturb_scale", str(_as_float(model_cfg.get("edge_attack_perturb_scale", 0.25), name="model.edge_attack_perturb_scale"))]
+        _append_attack_training_args(args, model_cfg)
         if bool(model_cfg.get("enable_dynamic_topk", False)):
             _flag_store_true(args, "vita_enable_dynamic_topk", True)
         args += ["--vita_dynamic_topk_min_k", str(_as_int(model_cfg.get("dynamic_topk_min_k", 1), name="model.dynamic_topk_min_k"))]

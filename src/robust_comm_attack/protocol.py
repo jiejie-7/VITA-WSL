@@ -9,6 +9,8 @@ import torch
 DEFAULT_DIRECTION_BANK_SIZE = 4096
 DEFAULT_DIRECTION_BANK_SEED = 71337
 LEGACY_PROTOCOL_ID = "jnl_legacy_v1"
+FIXED_ATTACK_TRAINING_MODE = "fixed"
+MIXED_ATTACK_TRAINING_MODE = "mixed"
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,58 @@ class JointAttackConfig:
             raise ValueError("direction_bank_size must be positive")
 
 
+@dataclass(frozen=True)
+class EpisodeAttackMixConfig:
+    """Episode-level domain randomization for joint communication attacks."""
+
+    mode: str = FIXED_ATTACK_TRAINING_MODE
+    clean_episode_prob: float = 0.0
+    scale_min: float = 1.0
+    scale_max: float = 1.0
+
+    def __post_init__(self) -> None:
+        mode = str(self.mode).strip().lower()
+        if mode not in {FIXED_ATTACK_TRAINING_MODE, MIXED_ATTACK_TRAINING_MODE}:
+            raise ValueError(f"Unsupported attack training mode {self.mode!r}")
+        if not 0.0 <= float(self.clean_episode_prob) <= 1.0:
+            raise ValueError("clean_episode_prob must be in [0, 1]")
+        if float(self.scale_min) < 0.0:
+            raise ValueError("scale_min must be non-negative")
+        if float(self.scale_max) < float(self.scale_min):
+            raise ValueError("scale_max must be greater than or equal to scale_min")
+
+
+def sample_episode_attack_scales(rng, batch_size, config: EpisodeAttackMixConfig):
+    """Sample one attack-load multiplier per environment episode.
+
+    A zero multiplier denotes a clean episode. The multiplier changes attack
+    prevalence while each selected corruption keeps a fixed L2 radius, avoiding
+    a quadratic increase in expected perturbation energy.
+    """
+
+    batch_size = int(batch_size)
+    if batch_size < 0:
+        raise ValueError("batch_size must be non-negative")
+    if batch_size == 0:
+        return np.zeros(0, dtype=np.float32)
+
+    mode = str(config.mode).strip().lower()
+    if mode == FIXED_ATTACK_TRAINING_MODE:
+        return np.ones(batch_size, dtype=np.float32)
+
+    clean = rng.rand(batch_size) < float(config.clean_episode_prob)
+    if float(config.scale_min) == float(config.scale_max):
+        scales = np.full(batch_size, float(config.scale_min), dtype=np.float32)
+    else:
+        scales = rng.uniform(
+            float(config.scale_min),
+            float(config.scale_max),
+            size=batch_size,
+        ).astype(np.float32)
+    scales[clean] = 0.0
+    return scales
+
+
 def sample_budgeted_mask(rng, valid_mask, budget):
     """Sample an exact expected-budget mask independently per environment."""
     valid = np.asarray(valid_mask, dtype=bool)
@@ -45,15 +99,25 @@ def sample_budgeted_mask(rng, valid_mask, budget):
         raise ValueError("valid_mask must include batch and item dimensions")
 
     output = np.zeros_like(valid, dtype=bool)
-    budget = float(np.clip(budget, 0.0, 1.0))
-    if budget <= 0.0 or valid.size == 0:
+    budget_array = np.asarray(budget, dtype=np.float64)
+    if budget_array.ndim == 0:
+        budgets = np.full(valid.shape[0], float(budget_array), dtype=np.float64)
+    else:
+        budgets = budget_array.reshape(-1)
+        if budgets.size != valid.shape[0]:
+            raise ValueError("budget must be scalar or contain one value per batch item")
+    budgets = np.clip(budgets, 0.0, 1.0)
+    if not np.any(budgets > 0.0) or valid.size == 0:
         return output
 
     for batch_index in range(valid.shape[0]):
+        budget_value = float(budgets[batch_index])
+        if budget_value <= 0.0:
+            continue
         flat_valid = np.flatnonzero(valid[batch_index].reshape(-1))
         if flat_valid.size == 0:
             continue
-        expected = float(flat_valid.size) * budget
+        expected = float(flat_valid.size) * budget_value
         count = int(np.floor(expected))
         if rng.rand() < expected - count:
             count += 1
@@ -91,12 +155,12 @@ class JointMessageAttackSampler:
     def _rng(self, test_mode):
         return self.eval_rng if test_mode else self.train_rng
 
-    def sample_node_mask(self, batch_size, *, test_mode=False):
+    def sample_node_mask(self, batch_size, *, attack_scale=1.0, test_mode=False):
         valid = np.ones((int(batch_size), self.n_agents), dtype=bool)
         mask = sample_budgeted_mask(
             self._rng(test_mode),
             valid,
-            self.config.node_budget,
+            np.asarray(attack_scale) * self.config.node_budget,
         )
         return mask[..., None].astype(np.uint8)
 
@@ -105,6 +169,7 @@ class JointMessageAttackSampler:
         adjacency,
         *,
         active_envs=None,
+        attack_scale=1.0,
         test_mode=False,
     ):
         valid = np.asarray(adjacency, dtype=bool)
@@ -124,12 +189,12 @@ class JointMessageAttackSampler:
         drop = sample_budgeted_mask(
             rng,
             valid,
-            self.config.edge_drop_budget,
+            np.asarray(attack_scale) * self.config.edge_drop_budget,
         )
         perturb = sample_budgeted_mask(
             rng,
             valid & ~drop,
-            self.config.edge_perturb_budget,
+            np.asarray(attack_scale) * self.config.edge_perturb_budget,
         )
         direction_seed = rng.randint(
             0,

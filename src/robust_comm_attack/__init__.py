@@ -3,7 +3,10 @@
 from .protocol import (
     DEFAULT_DIRECTION_BANK_SEED,
     DEFAULT_DIRECTION_BANK_SIZE,
+    FIXED_ATTACK_TRAINING_MODE,
+    MIXED_ATTACK_TRAINING_MODE,
     AttackEffects,
+    EpisodeAttackMixConfig,
     JointAttackConfig,
     JointMessageAttackSampler,
     apply_legacy_joint_effects,
@@ -11,13 +14,17 @@ from .protocol import (
     legacy_cyclic_relative_delta,
     relative_direction_delta,
     sample_budgeted_mask,
+    sample_episode_attack_scales,
     seeded_edge_directions,
 )
 
 __all__ = [
     "DEFAULT_DIRECTION_BANK_SEED",
     "DEFAULT_DIRECTION_BANK_SIZE",
+    "FIXED_ATTACK_TRAINING_MODE",
+    "MIXED_ATTACK_TRAINING_MODE",
     "AttackEffects",
+    "EpisodeAttackMixConfig",
     "JointAttackConfig",
     "JointMessageAttackSampler",
     "apply_legacy_joint_effects",
@@ -25,5 +32,6 @@ __all__ = [
     "legacy_cyclic_relative_delta",
     "relative_direction_delta",
     "sample_budgeted_mask",
+    "sample_episode_attack_scales",
     "seeded_edge_directions",
 ]

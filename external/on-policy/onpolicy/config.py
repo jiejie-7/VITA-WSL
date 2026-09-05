@@ -397,6 +397,15 @@ def get_config():
                         help="Fraction of valid edges perturbed by the internal edge attacker.")
     parser.add_argument("--vita_edge_attack_perturb_scale", type=float, default=0.25,
                         help="Perturbation strength for internal edge attacks.")
+    parser.add_argument("--vita_attack_training_mode", type=str, default="fixed",
+                        choices=["fixed", "mixed"],
+                        help="Use fixed attack budgets or episode-level mixed attack training.")
+    parser.add_argument("--vita_attack_clean_episode_prob", type=float, default=0.0,
+                        help="Clean episode probability when mixed attack training is enabled.")
+    parser.add_argument("--vita_attack_scale_min", type=float, default=1.0,
+                        help="Minimum episode-level attack budget multiplier.")
+    parser.add_argument("--vita_attack_scale_max", type=float, default=1.0,
+                        help="Maximum episode-level attack budget multiplier.")
     parser.add_argument("--vita_edge_attack_relative_perturb", action="store_true", default=False,
                         help="Scale edge perturbations relative to each message L2 norm.")
     parser.add_argument("--vita_joint_attack_protocol", type=str, default="legacy",
