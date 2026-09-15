@@ -189,6 +189,7 @@ class VIBGATLayer(nn.Module):
         has_neighbor = neighbor_mask.sum(dim=-1, keepdim=True) > 0.5
         comm_feat = comm_feat * has_neighbor.to(comm_feat.dtype)
         if return_debug:
+            edge_final_contribution = edge_attention_weight * value_gate
             edge_value_contribution = (
                 edge_attention_weight * weighted_values
             ).norm(dim=-1, keepdim=True)
@@ -203,6 +204,7 @@ class VIBGATLayer(nn.Module):
                 )
             return comm_feat, {
                 "edge_attention_weight": edge_attention_weight,
+                "edge_final_contribution": edge_final_contribution,
                 "edge_value_contribution": edge_value_contribution,
                 "self_attention_weight": self_attention_weight,
                 "attention_entropy_per_receiver": attention_entropy,

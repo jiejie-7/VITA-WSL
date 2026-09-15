@@ -1275,6 +1275,7 @@ class R_VITAPolicy:
                 "corrupted_recovery_per_edge_error",
                 "recovery_cosine_similarity_per_edge",
                 "edge_attention_weight",
+                "edge_final_contribution",
                 "edge_value_contribution",
                 "recovery_content_attention_l1_per_receiver",
                 "recovery_content_action_kl",

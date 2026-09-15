@@ -258,6 +258,162 @@ class SMACRunner(Runner):
         denom = np.maximum(valid.sum(axis=0), 1e-6)
         return (values * valid).sum(axis=0) / denom
 
+    @staticmethod
+    def _vita_new_mechanism_eval_totals():
+        return {
+            "node_tp": 0.0,
+            "node_fp": 0.0,
+            "node_fn": 0.0,
+            "node_count": 0.0,
+            "edge_tp": 0.0,
+            "edge_fp": 0.0,
+            "edge_fn": 0.0,
+            "edge_count": 0.0,
+            "clean_count": 0.0,
+            "clean_final_contribution_sum": 0.0,
+            "node_attack_count": 0.0,
+            "node_attack_final_contribution_sum": 0.0,
+            "recoverable_link_count": 0.0,
+            "recoverable_link_final_contribution_sum": 0.0,
+        }
+
+    @staticmethod
+    def _vita_accumulate_binary_confusion(totals, prefix, scores, targets, valid) -> None:
+        valid = np.asarray(valid, dtype=bool)
+        predictions = np.asarray(scores, dtype=np.float64) > 0.5
+        positives = np.asarray(targets, dtype=np.float64) > 0.5
+        totals[f"{prefix}_tp"] += float(np.count_nonzero(valid & predictions & positives))
+        totals[f"{prefix}_fp"] += float(np.count_nonzero(valid & predictions & ~positives))
+        totals[f"{prefix}_fn"] += float(np.count_nonzero(valid & ~predictions & positives))
+        totals[f"{prefix}_count"] += float(np.count_nonzero(valid))
+
+    def _vita_accumulate_mechanism_eval(self, totals, debug_dict) -> None:
+        required = {
+            "node_attack_mask",
+            "node_attack_posterior",
+            "edge_malicious_prob",
+            "edge_drop_mask",
+            "edge_corrupt_mask",
+            "edge_sender_mask",
+            "edge_final_contribution",
+        }
+        if not required.issubset(debug_dict):
+            return
+
+        arrays = {
+            key: np.asarray(debug_dict[key], dtype=np.float64)
+            for key in required
+        }
+        reference_shape = arrays["edge_sender_mask"].shape
+        if any(value.shape != reference_shape for value in arrays.values()):
+            return
+
+        sender = np.clip(arrays["edge_sender_mask"], 0.0, 1.0)
+        node_attack = np.clip(arrays["node_attack_mask"], 0.0, 1.0)
+        edge_drop = np.clip(arrays["edge_drop_mask"], 0.0, 1.0)
+        edge_corrupt = np.clip(arrays["edge_corrupt_mask"], 0.0, 1.0)
+        node_risk = np.nan_to_num(
+            arrays["node_attack_posterior"], nan=0.0, posinf=1.0, neginf=0.0
+        )
+        edge_risk = np.nan_to_num(
+            arrays["edge_malicious_prob"], nan=0.0, posinf=1.0, neginf=0.0
+        )
+        final_contribution = np.clip(
+            np.nan_to_num(arrays["edge_final_contribution"], nan=0.0), 0.0, 1.0
+        )
+
+        received_valid = (sender > 0.5) & (edge_drop <= 0.5)
+        self._vita_accumulate_binary_confusion(
+            totals, "node", node_risk, node_attack, received_valid
+        )
+        self._vita_accumulate_binary_confusion(
+            totals, "edge", edge_risk, edge_corrupt, received_valid
+        )
+
+        sender_valid = sender > 0.5
+        clean = (
+            sender_valid
+            & (node_attack <= 0.5)
+            & (edge_drop <= 0.5)
+            & (edge_corrupt <= 0.5)
+        )
+        pure_node_attack = (
+            sender_valid
+            & (node_attack > 0.5)
+            & (edge_drop <= 0.5)
+            & (edge_corrupt <= 0.5)
+        )
+        recoverable_link = (
+            sender_valid
+            & (node_attack <= 0.5)
+            & ((edge_drop > 0.5) | (edge_corrupt > 0.5))
+        )
+        for name, mask in (
+            ("clean", clean),
+            ("node_attack", pure_node_attack),
+            ("recoverable_link", recoverable_link),
+        ):
+            totals[f"{name}_count"] += float(np.count_nonzero(mask))
+            totals[f"{name}_final_contribution_sum"] += float(
+                final_contribution[mask].sum()
+            )
+
+    @staticmethod
+    def _vita_mechanism_eval_summary(totals, recovery_summary):
+        def _f1(prefix):
+            tp = float(totals[f"{prefix}_tp"])
+            fp = float(totals[f"{prefix}_fp"])
+            fn = float(totals[f"{prefix}_fn"])
+            precision = tp / (tp + fp) if tp + fp > 0.0 else 0.0
+            recall = tp / (tp + fn) if tp + fn > 0.0 else 0.0
+            return (
+                2.0 * precision * recall / (precision + recall)
+                if precision + recall > 0.0
+                else 0.0
+            )
+
+        def _mean(sum_key, count_key):
+            count = float(totals[count_key])
+            return float(totals[sum_key]) / count if count > 0.0 else 0.0
+
+        def _gain(corrupted_key, recovered_key, count_key):
+            if float(recovery_summary.get(count_key, 0.0)) <= 0.0:
+                return 0.0
+            corrupted = float(recovery_summary.get(corrupted_key, 0.0))
+            recovered = float(recovery_summary.get(recovered_key, 0.0))
+            return 1.0 - recovered / max(corrupted, 1e-12)
+
+        return {
+            "eval_mechanism_node_f1": _f1("node"),
+            "eval_mechanism_edge_content_f1": _f1("edge"),
+            "eval_mechanism_clean_final_contribution": _mean(
+                "clean_final_contribution_sum", "clean_count"
+            ),
+            "eval_mechanism_node_attack_final_contribution": _mean(
+                "node_attack_final_contribution_sum", "node_attack_count"
+            ),
+            "eval_mechanism_recoverable_link_final_contribution": _mean(
+                "recoverable_link_final_contribution_sum", "recoverable_link_count"
+            ),
+            "eval_mechanism_drop_recovery_gain": _gain(
+                "eval_drop_corrupted_error",
+                "eval_drop_recovery_error",
+                "eval_drop_recoverable_edge_count",
+            ),
+            "eval_mechanism_perturb_recovery_gain": _gain(
+                "eval_perturb_corrupted_error",
+                "eval_perturb_recovery_error",
+                "eval_perturb_recoverable_edge_count",
+            ),
+            "eval_mechanism_node_edge_count": float(totals["node_count"]),
+            "eval_mechanism_link_content_edge_count": float(totals["edge_count"]),
+            "eval_mechanism_clean_edge_count": float(totals["clean_count"]),
+            "eval_mechanism_node_attack_edge_count": float(totals["node_attack_count"]),
+            "eval_mechanism_recoverable_link_edge_count": float(
+                totals["recoverable_link_count"]
+            ),
+        }
+
     def _vita_accumulate_recovery_eval(self, totals, debug_dict) -> None:
         required = {
             "recovery_diagnostic_mask",
@@ -2142,6 +2298,7 @@ class SMACRunner(Runner):
             "content_action_flip_sum": 0.0,
             "content_comm_delta_norm_sum": 0.0,
         }
+        eval_mechanism_totals = self._vita_new_mechanism_eval_totals()
         eval_attack_totals = {
             "affected_receivers": 0.0,
             "action_kl_sum": 0.0,
@@ -2377,6 +2534,10 @@ class SMACRunner(Runner):
                         eval_recovery_totals,
                         raw_step_debug,
                     )
+                    self._vita_accumulate_mechanism_eval(
+                        eval_mechanism_totals,
+                        raw_step_debug,
+                    )
                     step_debug = self._vita_split_act_debug(
                         raw_step_debug,
                         self.n_eval_rollout_threads,
@@ -2557,8 +2718,15 @@ class SMACRunner(Runner):
                             summary_bytes
                             / max(4 * int(self._vita_latent_dim), 1)
                         )
+                    recovery_summary = self._vita_recovery_eval_summary(
+                        eval_recovery_totals
+                    )
+                    payload.update(recovery_summary)
                     payload.update(
-                        self._vita_recovery_eval_summary(eval_recovery_totals)
+                        self._vita_mechanism_eval_summary(
+                            eval_mechanism_totals,
+                            recovery_summary,
+                        )
                     )
                     if eval_debug_path is not None:
                         payload["eval_debug_path"] = str(eval_debug_path)

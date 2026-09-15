@@ -200,10 +200,15 @@ def test_attention_debug_preserves_output_and_returns_edge_diagnostics():
 
     torch.testing.assert_close(debug_output, plain)
     assert debug["edge_attention_weight"].shape == (1, 2, 1)
+    assert debug["edge_final_contribution"].shape == (1, 2, 1)
     assert debug["edge_value_contribution"].shape == (1, 2, 1)
     assert debug["attention_entropy_per_receiver"].shape == (1, 1)
     torch.testing.assert_close(
         debug["edge_attention_weight"].sum(dim=1), torch.ones(1, 1)
+    )
+    torch.testing.assert_close(
+        debug["edge_final_contribution"],
+        debug["edge_attention_weight"] * gate,
     )
 
 
