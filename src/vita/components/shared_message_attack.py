@@ -3,6 +3,10 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from robust_comm_attack import (
+    apply_relative_norm_preserving_attack as _apply_relative_norm_preserving_attack,
+)
+
 
 LEGACY_ATTACK_PROTOCOL = "legacy"
 SHARED_ATTACK_PROTOCOL_V1 = "shared_operator_v1"
@@ -153,52 +157,9 @@ def apply_relative_norm_preserving_attack(
     relative_epsilon: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Rotate messages by a random direction at a norm-relative chord distance."""
-    if direction.shape != messages.shape:
-        raise ValueError(
-            f"Attack direction shape {tuple(direction.shape)} does not match messages "
-            f"{tuple(messages.shape)}"
-        )
-    if attack_mask.shape != (*messages.shape[:-1], 1):
-        raise ValueError(
-            f"Attack mask shape {tuple(attack_mask.shape)} does not match messages "
-            f"{tuple(messages.shape)}"
-        )
-
-    ratio = float(relative_epsilon)
-    if not 0.0 <= ratio <= 2.0:
-        raise ValueError("relative_epsilon must be in [0, 2]")
-    clean_mask = torch.nan_to_num(
-        attack_mask.float(), nan=0.0, posinf=1.0, neginf=0.0
-    ).clamp(0.0, 1.0)
-    if ratio == 0.0 or not bool((clean_mask > 0.0).any()):
-        return messages, torch.zeros_like(messages)
-
-    norm = messages.norm(p=2, dim=-1, keepdim=True)
-    effective_mask = clean_mask * (norm > 1e-6).to(clean_mask.dtype)
-    unit_message = messages / norm.clamp_min(1e-6)
-    clean_direction = torch.nan_to_num(
-        direction, nan=0.0, posinf=0.0, neginf=0.0
+    return _apply_relative_norm_preserving_attack(
+        messages,
+        attack_mask,
+        direction,
+        relative_epsilon,
     )
-    projected = clean_direction - (
-        clean_direction * unit_message
-    ).sum(dim=-1, keepdim=True) * unit_message
-    projected_norm = projected.norm(p=2, dim=-1, keepdim=True)
-
-    axis = unit_message.abs().argmin(dim=-1, keepdim=True)
-    fallback = torch.zeros_like(messages).scatter_(-1, axis, 1.0)
-    fallback = fallback - (
-        fallback * unit_message
-    ).sum(dim=-1, keepdim=True) * unit_message
-    tangent = torch.where(
-        projected_norm > 1e-6,
-        projected / projected_norm.clamp_min(1e-6),
-        fallback / fallback.norm(p=2, dim=-1, keepdim=True).clamp_min(1e-6),
-    )
-
-    half_ratio = messages.new_tensor(ratio / 2.0)
-    angle = 2.0 * torch.asin(half_ratio)
-    rotated = norm * (
-        torch.cos(angle) * unit_message + torch.sin(angle) * tangent
-    )
-    attacked = rotated * effective_mask + messages * (1.0 - effective_mask)
-    return attacked, attacked - messages
