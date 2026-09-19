@@ -12,9 +12,12 @@ class AttackRuntimeOverrideTest(unittest.TestCase):
     def test_attack_overrides_reach_onpolicy_arguments(self) -> None:
         config_path = Path(
             "configs/smac/MMM2/joint_node_link/"
-            "vita_mmm2_frozen_full_shared_operator_v2_eval_comm9_n5.yaml"
+            "vita_mmm2_joint_node_link_recovery_v3_comm9_n5.yaml"
         )
         source = load_config(config_path)
+        source["model"]["joint_attack_protocol"] = "shared_operator_v2"
+        source["model"]["shared_attack_operator"] = "norm_bounded_random"
+        source["model"]["shared_attack_epsilon"] = 0.2
         effective = _apply_runtime_overrides(
             source,
             seed=1001,

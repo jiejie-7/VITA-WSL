@@ -409,13 +409,13 @@ def get_config():
     parser.add_argument("--vita_edge_attack_relative_perturb", action="store_true", default=False,
                         help="Scale edge perturbations relative to each message L2 norm.")
     parser.add_argument("--vita_joint_attack_protocol", type=str, default="legacy",
-                        choices=["legacy", "shared_operator_v1", "shared_operator_v2", "realistic_heterogeneous_v1"],
+                        choices=["legacy", "shared_operator_v1", "shared_operator_v2", "shared_relative_random_v1", "realistic_heterogeneous_v1"],
                         help="Joint node-link content attack protocol.")
     parser.add_argument("--vita_shared_attack_operator", type=str, default="norm_bounded_random",
                         choices=["norm_bounded_random", "decision_aware_l2_pgd"],
                         help="Shared content corruption operator for shortcut-free attacks.")
     parser.add_argument("--vita_shared_attack_epsilon", type=float, default=0.25,
-                        help="Fixed L2 radius shared by node and link content attacks.")
+                        help="Shared node/link attack radius; relative to message norm for shared_relative_random_v1.")
     parser.add_argument("--vita_attack_pgd_steps", type=int, default=5,
                         help="Evaluation-only decision-aware PGD ascent steps.")
     parser.add_argument("--vita_attack_pgd_step_size", type=float, default=0.5,
@@ -487,7 +487,8 @@ def get_config():
     parser.add_argument("--vita_message_recovery_mode", type=str, default="learned",
                         choices=["off", "reopen_only", "context", "consensus", "learned", "oracle",
                                  "oracle_drop", "oracle_perturb", "oracle_all",
-                                 "learned_oracle_trigger"],
+                                 "learned_oracle_trigger", "oracle_quality_choice",
+                                 "oracle_link_quality_choice"],
                         help="Recovery content intervention used for controlled evaluation.")
     parser.add_argument("--vita_message_recovery_loss_weight", type=float, default=0.0,
                         help="Reconstruction loss weight for trust-conditioned message recovery.")
@@ -497,6 +498,12 @@ def get_config():
                         help="Temperature mapping reconstruction error to confidence target.")
     parser.add_argument("--vita_message_recovery_good_quality_threshold", type=float, default=0.8,
                         help="Quality threshold used only to split good/bad recovery diagnostics.")
+    parser.add_argument("--vita_enable_damage_aware_recovery", action="store_true", default=False,
+                        help="Keep edge-fault attribution separate and recover only when predicted repair quality exceeds raw-message quality.")
+    parser.add_argument("--vita_message_recovery_selection_margin", type=float, default=0.05,
+                        help="Minimum predicted quality advantage required before preferring recovery.")
+    parser.add_argument("--vita_message_recovery_selection_temperature", type=float, default=0.1,
+                        help="Temperature of the differentiable raw-versus-repair quality selector.")
     parser.add_argument("--vita_enable_online_spatiotemporal_attribution", action="store_true", default=False,
                         help="Use frozen residual evidence and delayed cross-receiver summaries for routing.")
     parser.add_argument("--vita_online_routing_mode", type=str, default="joint",

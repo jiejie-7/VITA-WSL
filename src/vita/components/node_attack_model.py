@@ -11,8 +11,10 @@ from .shared_message_attack import (
     REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V2,
+    SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
     apply_norm_bounded_attack,
     apply_norm_preserving_attack,
+    apply_relative_norm_preserving_attack,
     validate_shared_attack_config,
 )
 
@@ -124,16 +126,18 @@ class NodeAttackModel(nn.Module):
         elif self.joint_attack_protocol in {
             SHARED_ATTACK_PROTOCOL_V1,
             SHARED_ATTACK_PROTOCOL_V2,
+            SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
         }:
             if perturb_direction is None:
                 raise ValueError(
                     "shared node attacks require an external perturb_direction"
                 )
-            attack_fn = (
-                apply_norm_preserving_attack
-                if self.joint_attack_protocol == SHARED_ATTACK_PROTOCOL_V2
-                else apply_norm_bounded_attack
-            )
+            if self.joint_attack_protocol == SHARED_ATTACK_PROTOCOL_V2:
+                attack_fn = apply_norm_preserving_attack
+            elif self.joint_attack_protocol == SHARED_RELATIVE_RANDOM_PROTOCOL_V1:
+                attack_fn = apply_relative_norm_preserving_attack
+            else:
+                attack_fn = apply_norm_bounded_attack
             attacked_feat, delta_feat = attack_fn(
                 sender_feat,
                 attack_mask,

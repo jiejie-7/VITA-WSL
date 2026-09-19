@@ -146,6 +146,9 @@ class VITAAgentConfig:
     message_recovery_confidence_weight: float = 0.0
     message_recovery_confidence_temperature: float = 0.5
     message_recovery_good_quality_threshold: float = 0.8
+    enable_damage_aware_recovery: bool = False
+    message_recovery_selection_margin: float = 0.05
+    message_recovery_selection_temperature: float = 0.1
     enable_sampled_message_value_debug: bool = False
     enable_online_spatiotemporal_attribution: bool = False
     online_routing_mode: str = "joint"
@@ -165,6 +168,10 @@ class VITAAgent(torch.nn.Module):
         if cfg.enable_message_recovery and not cfg.enable_edge_trust:
             raise ValueError(
                 "Message recovery requires edge trust to identify damaged links."
+            )
+        if cfg.enable_damage_aware_recovery and not cfg.enable_message_recovery:
+            raise ValueError(
+                "Damage-aware recovery requires message recovery to be enabled."
             )
         if cfg.enable_recovery_aware_gate and not cfg.enable_receiver_threshold:
             raise ValueError(
@@ -196,6 +203,7 @@ class VITAAgent(torch.nn.Module):
         if cfg.joint_attack_protocol in {
             "shared_operator_v1",
             "shared_operator_v2",
+            "shared_relative_random_v1",
             "realistic_heterogeneous_v1",
         } and not cfg.bypass_vib:
             raise ValueError(
@@ -354,6 +362,9 @@ class VITAAgent(torch.nn.Module):
             loss_weight=cfg.message_recovery_loss_weight,
             confidence_weight=cfg.message_recovery_confidence_weight,
             confidence_temperature=cfg.message_recovery_confidence_temperature,
+            damage_aware=cfg.enable_damage_aware_recovery,
+            selection_margin=cfg.message_recovery_selection_margin,
+            selection_temperature=cfg.message_recovery_selection_temperature,
         )
         if cfg.enable_online_spatiotemporal_attribution:
             self.clean_message_predictor = CleanMessagePredictor(
@@ -1687,6 +1698,7 @@ class VITAAgent(torch.nn.Module):
                 "node_attack_posterior": reputation_prior,
                 "preliminary_edge_attack_prob": edge_zeros,
                 "repair_confidence": edge_zeros,
+                "raw_quality_pred": edge_zeros,
                 "repair_alpha": edge_zeros,
                 "recovery_diagnostic_mask": edge_zeros,
                 "recovery_per_edge_error": edge_zeros,
@@ -2214,9 +2226,7 @@ class VITAAgent(torch.nn.Module):
                     neighbor_next_actions,
                     neighbor_mask=attacked_recv_mask,
                     edge_targets=(
-                        combined_edge_targets
-                        if self.cfg.enable_edge_trust
-                        else None
+                        combined_edge_targets if self.cfg.enable_edge_trust else None
                     ),
                     node_targets=node_attack_mask,
                     utility_targets=utility_targets,
@@ -2781,6 +2791,7 @@ class VITAAgent(torch.nn.Module):
                 else torch.zeros_like(final_edge_attack_prob)
             ),
             "repair_confidence": recovery_out["repair_confidence"],
+            "raw_quality_pred": recovery_out["raw_quality_pred"],
             "repair_alpha": recovery_out["repair_alpha"],
             "recovery_diagnostic_mask": recovery_out["recovery_diagnostic_mask"],
             "recovery_per_edge_error": recovery_out["recovery_per_edge_error"],

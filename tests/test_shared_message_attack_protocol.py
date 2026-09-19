@@ -21,8 +21,10 @@ from src.vita.components.node_attack_model import NodeAttackModel
 from src.vita.components.shared_message_attack import (
     SHARED_ATTACK_PROTOCOL,
     SHARED_ATTACK_PROTOCOL_V2,
+    SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
     apply_norm_bounded_attack,
     apply_norm_preserving_attack,
+    apply_relative_norm_preserving_attack,
     sample_unit_directions_numpy,
 )
 
@@ -56,6 +58,14 @@ class SharedMessageAttackProtocolTest(unittest.TestCase):
             ["--vita_joint_attack_protocol", SHARED_ATTACK_PROTOCOL_V2]
         )
         self.assertEqual(args.vita_joint_attack_protocol, SHARED_ATTACK_PROTOCOL_V2)
+
+    def test_cli_accepts_relative_random_protocol(self) -> None:
+        args = get_config().parse_args(
+            ["--vita_joint_attack_protocol", SHARED_RELATIVE_RANDOM_PROTOCOL_V1]
+        )
+        self.assertEqual(
+            args.vita_joint_attack_protocol, SHARED_RELATIVE_RANDOM_PROTOCOL_V1
+        )
 
     def test_shared_operator_has_fixed_l2_radius(self) -> None:
         messages = torch.randn(12, 3, 8)
@@ -97,6 +107,72 @@ class SharedMessageAttackProtocolTest(unittest.TestCase):
         )
         torch.testing.assert_close(attacked, messages)
         torch.testing.assert_close(delta, torch.zeros_like(messages))
+
+    def test_relative_operator_preserves_norm_and_relative_chord(self) -> None:
+        messages = torch.randn(12, 3, 8) + 2.0
+        mask = torch.ones(12, 3, 1)
+        direction = torch.randn_like(messages)
+        attacked, delta = apply_relative_norm_preserving_attack(
+            messages, mask, direction, 0.3
+        )
+        torch.testing.assert_close(
+            attacked.norm(dim=-1),
+            messages.norm(dim=-1),
+            atol=1e-5,
+            rtol=1e-5,
+        )
+        torch.testing.assert_close(
+            delta.norm(dim=-1),
+            0.3 * messages.norm(dim=-1),
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
+    def test_relative_operator_is_direction_random_and_zero_safe(self) -> None:
+        messages = torch.randn(4, 3, 8) + 1.0
+        mask = torch.ones(4, 3, 1)
+        first, _ = apply_relative_norm_preserving_attack(
+            messages, mask, torch.randn_like(messages), 0.3
+        )
+        second, _ = apply_relative_norm_preserving_attack(
+            messages, mask, torch.randn_like(messages), 0.3
+        )
+        self.assertFalse(torch.allclose(first, second))
+
+        zeros = torch.zeros_like(messages)
+        attacked, delta = apply_relative_norm_preserving_attack(
+            zeros, mask, torch.randn_like(messages), 0.3
+        )
+        torch.testing.assert_close(attacked, zeros)
+        torch.testing.assert_close(delta, zeros)
+
+    def test_relative_node_and_edge_models_use_identical_operator(self) -> None:
+        messages = torch.randn(4, 3, 8) + 2.0
+        mask = torch.ones(4, 3, 1)
+        direction = torch.randn_like(messages)
+        node = NodeAttackModel(
+            enable=True,
+            joint_attack_protocol=SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
+            shared_attack_epsilon=0.3,
+        )
+        edge = EdgeAttackModel(
+            enable=True,
+            joint_attack_protocol=SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
+            shared_attack_epsilon=0.3,
+        )
+        node_out = node(messages, mask, mask, perturb_direction=direction)
+        edge_out = edge(
+            messages,
+            messages,
+            torch.zeros(4, 8),
+            mask,
+            perturb_mask=mask,
+            perturb_delta=direction,
+        )
+        torch.testing.assert_close(node_out["delta_feat"], edge_out["delta_msg"])
+        torch.testing.assert_close(
+            node_out["attacked_feat"], edge_out["attacked_messages"]
+        )
 
     def test_v2_node_and_edge_models_use_identical_operator(self) -> None:
         messages = torch.randn(4, 3, 8) + 2.0
@@ -320,11 +396,13 @@ class SharedMessageAttackProtocolTest(unittest.TestCase):
 
     def test_new_config_maps_protocol_and_constructs_policy(self) -> None:
         config_dir = Path("configs/smac/MMM2/joint_node_link")
-        new_path = config_dir / "vita_mmm2_joint_node_link_shared_operator_v1_comm9_n5.yaml"
         full_path = config_dir / "vita_mmm2_joint_node_link_recovery_v3_comm9_n5.yaml"
-        new_cfg = load_config(new_path)
+        new_cfg = load_config(full_path)
+        new_cfg["model"]["joint_attack_protocol"] = SHARED_ATTACK_PROTOCOL
+        new_cfg["model"]["shared_attack_operator"] = "norm_bounded_random"
+        new_cfg["model"]["shared_attack_epsilon"] = 0.2
         full_cfg = load_config(full_path)
-        argv = build_onpolicy_smac_args(new_cfg, config_path=new_path)
+        argv = build_onpolicy_smac_args(new_cfg, config_path=full_path)
         protocol_index = argv.index("--vita_joint_attack_protocol")
         epsilon_index = argv.index("--vita_shared_attack_epsilon")
         self.assertEqual(argv[protocol_index + 1], SHARED_ATTACK_PROTOCOL)

@@ -252,6 +252,19 @@ class R_VITAPolicy:
             message_recovery_good_quality_threshold=float(
                 getattr(args, "vita_message_recovery_good_quality_threshold", 0.8)
             ),
+            enable_damage_aware_recovery=bool(
+                getattr(args, "vita_enable_damage_aware_recovery", False)
+            ),
+            message_recovery_selection_margin=float(
+                getattr(args, "vita_message_recovery_selection_margin", 0.05)
+            ),
+            message_recovery_selection_temperature=float(
+                getattr(
+                    args,
+                    "vita_message_recovery_selection_temperature",
+                    0.1,
+                )
+            ),
             enable_sampled_message_value_debug=bool(
                 getattr(args, "vita_enable_sampled_message_value_debug", False)
             ),
@@ -1269,6 +1282,7 @@ class R_VITAPolicy:
                 "online_clean_weight",
                 "online_recovery_weight",
                 "repair_confidence",
+                "raw_quality_pred",
                 "repair_alpha",
                 "recovery_diagnostic_mask",
                 "recovery_per_edge_error",

@@ -23,6 +23,7 @@ from src.vita.components.shared_message_attack import (
     REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V1,
     SHARED_ATTACK_PROTOCOL_V2,
+    SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
     sample_unit_directions_numpy,
     validate_shared_attack_config,
 )
@@ -174,6 +175,7 @@ class SMACRunner(Runner):
             if self._vita_joint_attack_protocol in {
                 SHARED_ATTACK_PROTOCOL_V1,
                 SHARED_ATTACK_PROTOCOL_V2,
+                SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
                 REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
             } and self.algorithm_name not in {"rvita", "rtarmac"}:
                 raise NotImplementedError(
@@ -846,6 +848,7 @@ class SMACRunner(Runner):
             self._vita_joint_attack_protocol not in {
                 SHARED_ATTACK_PROTOCOL_V1,
                 SHARED_ATTACK_PROTOCOL_V2,
+                SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
                 REALISTIC_HETEROGENEOUS_PROTOCOL_V1,
             }
             or node_attack_senders is None

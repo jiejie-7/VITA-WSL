@@ -22,6 +22,8 @@ VALID_MODES = (
     "oracle_perturb",
     "oracle_all",
     "learned_oracle_trigger",
+    "oracle_quality_choice",
+    "oracle_link_quality_choice",
 )
 
 DEFAULT_MODES = (

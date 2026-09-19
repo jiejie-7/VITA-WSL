@@ -332,6 +332,10 @@ def build_onpolicy_smac_args(cfg: Dict[str, Any], *, config_path: Path) -> List[
         args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
         args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]
         args += ["--vita_message_recovery_good_quality_threshold", str(_as_float(model_cfg.get("message_recovery_good_quality_threshold", 0.8), name="model.message_recovery_good_quality_threshold"))]
+        if bool(model_cfg.get("enable_damage_aware_recovery", False)):
+            _flag_store_true(args, "vita_enable_damage_aware_recovery", True)
+        args += ["--vita_message_recovery_selection_margin", str(_as_float(model_cfg.get("message_recovery_selection_margin", 0.05), name="model.message_recovery_selection_margin"))]
+        args += ["--vita_message_recovery_selection_temperature", str(_as_float(model_cfg.get("message_recovery_selection_temperature", 0.1), name="model.message_recovery_selection_temperature"))]
         if bool(model_cfg.get("enable_online_spatiotemporal_attribution", False)):
             _flag_store_true(args, "vita_enable_online_spatiotemporal_attribution", True)
         args += ["--vita_online_routing_mode", str(model_cfg.get("online_routing_mode", "joint"))]
@@ -651,6 +655,10 @@ def build_onpolicy_football_args(cfg: Dict[str, Any], *, config_path: Path) -> L
         args += ["--vita_message_recovery_confidence_weight", str(_as_float(model_cfg.get("message_recovery_confidence_weight", 0.0), name="model.message_recovery_confidence_weight"))]
         args += ["--vita_message_recovery_confidence_temperature", str(_as_float(model_cfg.get("message_recovery_confidence_temperature", 0.5), name="model.message_recovery_confidence_temperature"))]
         args += ["--vita_message_recovery_good_quality_threshold", str(_as_float(model_cfg.get("message_recovery_good_quality_threshold", 0.8), name="model.message_recovery_good_quality_threshold"))]
+        if bool(model_cfg.get("enable_damage_aware_recovery", False)):
+            _flag_store_true(args, "vita_enable_damage_aware_recovery", True)
+        args += ["--vita_message_recovery_selection_margin", str(_as_float(model_cfg.get("message_recovery_selection_margin", 0.05), name="model.message_recovery_selection_margin"))]
+        args += ["--vita_message_recovery_selection_temperature", str(_as_float(model_cfg.get("message_recovery_selection_temperature", 0.1), name="model.message_recovery_selection_temperature"))]
         if bool(model_cfg.get("enable_online_spatiotemporal_attribution", False)):
             _flag_store_true(args, "vita_enable_online_spatiotemporal_attribution", True)
         args += ["--vita_online_routing_mode", str(model_cfg.get("online_routing_mode", "joint"))]

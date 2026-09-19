@@ -120,12 +120,15 @@ def main() -> None:
         choices=[
             "off", "reopen_only", "context", "consensus", "learned", "oracle",
             "oracle_drop", "oracle_perturb", "oracle_all",
-            "learned_oracle_trigger",
+            "learned_oracle_trigger", "oracle_quality_choice",
+            "oracle_link_quality_choice",
         ],
         default=None,
         help="Override the message recovery intervention for controlled evaluation.",
     )
     args = parser.parse_args()
+    if args.recovery_mode in {"oracle_quality_choice", "oracle_link_quality_choice"} and not args.eval_only:
+        parser.error("oracle quality choices are evaluation-only")
 
     cfg = _apply_runtime_overrides(
         load_config(args.config),
