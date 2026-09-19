@@ -32,9 +32,13 @@ def validate_shared_attack_config(protocol: str, operator: str) -> tuple[str, st
         raise ValueError(f"Unsupported joint attack protocol {protocol!r}")
     if operator not in SUPPORTED_SHARED_ATTACK_OPERATORS:
         raise ValueError(f"Unsupported shared attack operator {operator!r}")
-    if operator == DECISION_AWARE_L2_PGD and protocol != SHARED_ATTACK_PROTOCOL_V2:
+    if operator == DECISION_AWARE_L2_PGD and protocol not in {
+        SHARED_ATTACK_PROTOCOL_V2,
+        SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
+    }:
         raise ValueError(
-            "decision-aware L2 PGD requires shared_operator_v2"
+            "decision-aware L2 PGD requires shared_operator_v2 or "
+            "shared_relative_random_v1"
         )
     return protocol, operator
 

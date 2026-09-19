@@ -19,6 +19,7 @@ from src.vita.agent import VITAAgent, VITAAgentConfig
 from src.vita.components.edge_attack_model import EdgeAttackModel
 from src.vita.components.node_attack_model import NodeAttackModel
 from src.vita.components.shared_message_attack import (
+    DECISION_AWARE_L2_PGD,
     SHARED_ATTACK_PROTOCOL,
     SHARED_ATTACK_PROTOCOL_V2,
     SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
@@ -26,6 +27,7 @@ from src.vita.components.shared_message_attack import (
     apply_norm_preserving_attack,
     apply_relative_norm_preserving_attack,
     sample_unit_directions_numpy,
+    validate_shared_attack_config,
 )
 
 
@@ -66,6 +68,20 @@ class SharedMessageAttackProtocolTest(unittest.TestCase):
         self.assertEqual(
             args.vita_joint_attack_protocol, SHARED_RELATIVE_RANDOM_PROTOCOL_V1
         )
+
+    def test_relative_protocol_accepts_decision_aware_pgd(self) -> None:
+        protocol, operator = validate_shared_attack_config(
+            SHARED_RELATIVE_RANDOM_PROTOCOL_V1,
+            DECISION_AWARE_L2_PGD,
+        )
+        self.assertEqual(protocol, SHARED_RELATIVE_RANDOM_PROTOCOL_V1)
+        self.assertEqual(operator, DECISION_AWARE_L2_PGD)
+
+        with self.assertRaisesRegex(ValueError, "requires shared_operator_v2"):
+            validate_shared_attack_config(
+                SHARED_ATTACK_PROTOCOL,
+                DECISION_AWARE_L2_PGD,
+            )
 
     def test_shared_operator_has_fixed_l2_radius(self) -> None:
         messages = torch.randn(12, 3, 8)
