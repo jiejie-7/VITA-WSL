@@ -182,7 +182,7 @@ class SMACRunner(Runner):
             if self._vita_attack_mix_config.mode == MIXED_ADAPTIVE_ATTACK_TRAINING_MODE:
                 if self.algorithm_name != "rvita" or self._vita_joint_attack_protocol != SHARED_RELATIVE_RANDOM_PROTOCOL_V1 or self._vita_shared_attack_operator != "norm_bounded_random":
                     raise ValueError("mixed_adaptive requires rvita and shared_relative_random_v1 with norm_bounded_random")
-                if bool(getattr(self.all_args, "vita_enable_online_attribution", False)):
+                if bool(getattr(self.all_args, "vita_enable_online_spatiotemporal_attribution", False)):
                     raise ValueError("mixed_adaptive is not compatible with online attribution context")
             if self._vita_joint_attack_protocol in {
                 SHARED_ATTACK_PROTOCOL_V1,
