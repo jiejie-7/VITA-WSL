@@ -23,6 +23,10 @@ def _apply_runtime_overrides(
     attack_epsilon: float | None = None,
     attack_pgd_steps: int | None = None,
     attack_pgd_step_size: float | None = None,
+    attack_training_mode: str | None = None,
+    attack_adaptive_fraction: float | None = None,
+    attack_epsilon_min: float | None = None,
+    attack_epsilon_max: float | None = None,
     online_routing_mode: str | None = None,
 ) -> dict:
     effective_cfg = copy.deepcopy(cfg)
@@ -57,6 +61,14 @@ def _apply_runtime_overrides(
         if float(attack_pgd_step_size) <= 0.0:
             raise ValueError("--attack-pgd-step-size must be positive")
         model_cfg["attack_pgd_step_size"] = float(attack_pgd_step_size)
+    if attack_training_mode is not None:
+        model_cfg["attack_training_mode"] = str(attack_training_mode)
+    if attack_adaptive_fraction is not None:
+        model_cfg["attack_adaptive_fraction"] = float(attack_adaptive_fraction)
+    if attack_epsilon_min is not None:
+        model_cfg["attack_epsilon_min"] = float(attack_epsilon_min)
+    if attack_epsilon_max is not None:
+        model_cfg["attack_epsilon_max"] = float(attack_epsilon_max)
     if (
         model_cfg.get("shared_attack_operator") == "decision_aware_l2_pgd"
         and not eval_only
@@ -109,6 +121,10 @@ def main() -> None:
     )
     parser.add_argument("--attack-pgd-steps", type=int, default=None)
     parser.add_argument("--attack-pgd-step-size", type=float, default=None)
+    parser.add_argument("--attack-training-mode", choices=["fixed", "mixed", "mixed_adaptive"], default=None)
+    parser.add_argument("--attack-adaptive-fraction", type=float, default=None)
+    parser.add_argument("--attack-epsilon-min", type=float, default=None)
+    parser.add_argument("--attack-epsilon-max", type=float, default=None)
     parser.add_argument(
         "--online-routing-mode",
         choices=["probe_only", "attention_only", "recovery_only", "joint"],
@@ -144,6 +160,10 @@ def main() -> None:
         attack_epsilon=args.attack_epsilon,
         attack_pgd_steps=args.attack_pgd_steps,
         attack_pgd_step_size=args.attack_pgd_step_size,
+        attack_training_mode=args.attack_training_mode,
+        attack_adaptive_fraction=args.attack_adaptive_fraction,
+        attack_epsilon_min=args.attack_epsilon_min,
+        attack_epsilon_max=args.attack_epsilon_max,
         online_routing_mode=args.online_routing_mode,
     )
     seed = int(cfg.get("seed", 42))
