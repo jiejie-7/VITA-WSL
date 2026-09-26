@@ -98,8 +98,8 @@ def _append_vita_belief_router_args(args: List[str], model_cfg: Dict[str, Any]) 
 
 def _append_attack_training_args(args: List[str], model_cfg: Dict[str, Any]) -> None:
     mode = str(model_cfg.get("attack_training_mode", "fixed")).strip().lower()
-    if mode not in {"fixed", "mixed"}:
-        raise ValueError(f"Expected model.attack_training_mode to be fixed or mixed, got {mode!r}")
+    if mode not in {"fixed", "mixed", "mixed_adaptive"}:
+        raise ValueError(f"Unsupported model.attack_training_mode {mode!r}")
     args += ["--vita_attack_training_mode", mode]
     args += [
         "--vita_attack_clean_episode_prob",
@@ -112,6 +112,14 @@ def _append_attack_training_args(args: List[str], model_cfg: Dict[str, Any]) -> 
     args += [
         "--vita_attack_scale_max",
         str(_as_float(model_cfg.get("attack_scale_max", 1.0), name="model.attack_scale_max")),
+    ]
+    args += [
+        "--vita_attack_adaptive_fraction",
+        str(_as_float(model_cfg.get("attack_adaptive_fraction", 0.5), name="model.attack_adaptive_fraction")),
+        "--vita_attack_epsilon_min",
+        str(_as_float(model_cfg.get("attack_epsilon_min", 0.4), name="model.attack_epsilon_min")),
+        "--vita_attack_epsilon_max",
+        str(_as_float(model_cfg.get("attack_epsilon_max", 0.8), name="model.attack_epsilon_max")),
     ]
 
 

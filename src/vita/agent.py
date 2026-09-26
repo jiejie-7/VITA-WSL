@@ -1559,6 +1559,7 @@ class VITAAgent(torch.nn.Module):
         deterministic: bool,
         training: bool,
         node_attack_direction: torch.Tensor | None = None,
+        attack_relative_epsilon: torch.Tensor | None = None,
         collect_debug: bool = False,
     ) -> Dict[str, torch.Tensor]:
         if (not self.comm_enabled) or (self.comm_strength <= 0.0):
@@ -1742,6 +1743,7 @@ class VITAAgent(torch.nn.Module):
             sender_mask,
             attack_mask=external_node_attack_mask,
             perturb_direction=node_attack_direction,
+            relative_epsilon=attack_relative_epsilon,
             training=training,
         )
         neighbor_feat = node_attack_out["attacked_feat"]
@@ -1793,6 +1795,7 @@ class VITAAgent(torch.nn.Module):
             drop_mask=external_drop_mask,
             perturb_mask=external_perturb_mask,
             perturb_delta=channel_noise,
+            relative_epsilon=attack_relative_epsilon,
             training=training,
         )
         recv_messages = edge_attack_out["attacked_messages"]
@@ -2853,6 +2856,7 @@ class VITAAgent(torch.nn.Module):
         avail_actions: torch.Tensor | None,
         *,
         node_attack_direction: torch.Tensor | None = None,
+        attack_relative_epsilon: torch.Tensor | None = None,
         online_summary_evidence: torch.Tensor | None = None,
         online_summary_confidence: torch.Tensor | None = None,
         online_predictor_hidden_state: torch.Tensor | None = None,
@@ -2894,6 +2898,7 @@ class VITAAgent(torch.nn.Module):
             training=False,
             collect_debug=False,
             node_attack_direction=node_attack_direction,
+            attack_relative_epsilon=attack_relative_epsilon,
         )
         fused, _ = self._belief_route(
             self_feat,
@@ -2919,6 +2924,7 @@ class VITAAgent(torch.nn.Module):
         masks: torch.Tensor,
         avail_actions: torch.Tensor | None,
         node_attack_direction: torch.Tensor | None = None,
+        attack_relative_epsilon: torch.Tensor | None = None,
         deterministic: bool = False,
         online_summary_evidence: torch.Tensor | None = None,
         online_summary_confidence: torch.Tensor | None = None,
@@ -2956,6 +2962,7 @@ class VITAAgent(torch.nn.Module):
             training=False,
             collect_debug=return_debug,
             node_attack_direction=node_attack_direction,
+            attack_relative_epsilon=attack_relative_epsilon,
         )
 
         fused, belief_debug = self._belief_route(self_feat, comm_out["comm_feat"], comm_out, belief_out)
@@ -3118,6 +3125,7 @@ class VITAAgent(torch.nn.Module):
         masks: torch.Tensor,
         avail_actions: torch.Tensor | None,
         node_attack_direction: torch.Tensor | None = None,
+        attack_relative_epsilon: torch.Tensor | None = None,
         online_summary_evidence: torch.Tensor | None = None,
         online_summary_confidence: torch.Tensor | None = None,
         online_predictor_hidden_state: torch.Tensor | None = None,
@@ -3145,6 +3153,7 @@ class VITAAgent(torch.nn.Module):
             receiver_context=receiver_context,
             receiver_self_conf=belief_out["self_conf"],
             node_attack_direction=node_attack_direction,
+            attack_relative_epsilon=attack_relative_epsilon,
             online_summary_evidence=online_summary_evidence,
             online_summary_confidence=online_summary_confidence,
             online_predictor_hidden_state=online_predictor_hidden_state,

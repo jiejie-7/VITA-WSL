@@ -7,8 +7,10 @@ from functools import reduce
 import torch
 from robust_comm_attack import (
     EpisodeAttackMixConfig,
+    MIXED_ADAPTIVE_ATTACK_TRAINING_MODE,
     sample_budgeted_mask,
     sample_disjoint_budgeted_masks,
+    sample_episode_attack_profiles,
     sample_episode_attack_scales,
 )
 try:
@@ -90,6 +92,8 @@ class SMACRunner(Runner):
         self._vita_node_attack_senders = None
         self._vita_attack_mix_config = EpisodeAttackMixConfig()
         self._vita_train_attack_scales = None
+        self._vita_train_attack_epsilons = None
+        self._vita_train_attack_adaptive = None
         self._vita_eval_attack_scales = None
         self._vita_node_attack_enable = False
         self._vita_node_attack_budget = 0.0
@@ -164,6 +168,9 @@ class SMACRunner(Runner):
                 clean_episode_prob=getattr(self.all_args, "vita_attack_clean_episode_prob", 0.0),
                 scale_min=getattr(self.all_args, "vita_attack_scale_min", 1.0),
                 scale_max=getattr(self.all_args, "vita_attack_scale_max", 1.0),
+                adaptive_fraction=getattr(self.all_args, "vita_attack_adaptive_fraction", 0.5),
+                relative_epsilon_min=getattr(self.all_args, "vita_attack_epsilon_min", 0.4),
+                relative_epsilon_max=getattr(self.all_args, "vita_attack_epsilon_max", 0.8),
             )
             self._vita_joint_attack_protocol, self._vita_shared_attack_operator = validate_shared_attack_config(
                 getattr(self.all_args, "vita_joint_attack_protocol", "legacy"),
@@ -172,6 +179,11 @@ class SMACRunner(Runner):
             self._vita_shared_attack_epsilon = float(
                 max(0.0, getattr(self.all_args, "vita_shared_attack_epsilon", 0.25))
             )
+            if self._vita_attack_mix_config.mode == MIXED_ADAPTIVE_ATTACK_TRAINING_MODE:
+                if self.algorithm_name != "rvita" or self._vita_joint_attack_protocol != SHARED_RELATIVE_RANDOM_PROTOCOL_V1 or self._vita_shared_attack_operator != "norm_bounded_random":
+                    raise ValueError("mixed_adaptive requires rvita and shared_relative_random_v1 with norm_bounded_random")
+                if bool(getattr(self.all_args, "vita_enable_online_attribution", False)):
+                    raise ValueError("mixed_adaptive is not compatible with online attribution context")
             if self._vita_joint_attack_protocol in {
                 SHARED_ATTACK_PROTOCOL_V1,
                 SHARED_ATTACK_PROTOCOL_V2,
@@ -784,6 +796,19 @@ class SMACRunner(Runner):
             rng,
             int(n_envs),
             self._vita_attack_mix_config,
+        )
+
+    def _vita_sample_episode_attack_profiles(self, n_envs: int):
+        rng = self._vita_joint_attack_rng(eval_mode=False)
+        if rng is None:
+            return {
+                "scale": np.ones(int(n_envs), dtype=np.float32),
+                "relative_epsilon": np.full(int(n_envs), self._vita_shared_attack_epsilon, dtype=np.float32),
+                "adaptive": np.zeros(int(n_envs), dtype=np.uint8),
+            }
+        return sample_episode_attack_profiles(
+            rng, int(n_envs), self._vita_attack_mix_config,
+            default_epsilon=self._vita_shared_attack_epsilon,
         )
 
     def _vita_sample_budgeted_mask(self, valid_mask, budget, *, eval_mode: bool = False):
@@ -1417,6 +1442,8 @@ class SMACRunner(Runner):
             comm_stale_ratios = []
             attack_scale_means = []
             clean_episode_ratios = []
+            attack_epsilon_means = []
+            adaptive_episode_ratios = []
             critic_info_drop_ratios = []
             critic_info_stale_ratios = []
             critic_info_stale_steps = []
@@ -1429,6 +1456,9 @@ class SMACRunner(Runner):
                         clean_episode_ratios.append(
                             float(np.mean(self._vita_train_attack_scales <= 0.0))
                         )
+                        if self._vita_attack_mix_config.mode == MIXED_ADAPTIVE_ATTACK_TRAINING_MODE:
+                            attack_epsilon_means.append(float(np.mean(self._vita_train_attack_epsilons)))
+                            adaptive_episode_ratios.append(float(np.mean(self._vita_train_attack_adaptive)))
                     (
                         values,
                         actions,
@@ -1444,6 +1474,7 @@ class SMACRunner(Runner):
                         neighbor_channel_masks,
                         neighbor_node_attack_direction,
                         neighbor_channel_noise,
+                        attack_relative_epsilon,
                         online_context,
                         comm_drop_ratio,
                         comm_stale_ratio,
@@ -1474,7 +1505,7 @@ class SMACRunner(Runner):
                 if self._uses_neighbor_comm():
                     data = obs, share_obs, rewards, dones, infos, available_actions, \
                         values, actions, action_log_probs, \
-                        rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_node_attack_direction, neighbor_channel_noise, online_context
+                        rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_node_attack_direction, neighbor_channel_noise, attack_relative_epsilon, online_context
                 else:
                     data = obs, share_obs, rewards, dones, infos, available_actions, \
                            values, actions, action_log_probs, \
@@ -1638,6 +1669,10 @@ class SMACRunner(Runner):
                 json_metrics["attack_scale_mean"] = float(np.mean(attack_scale_means))
             if clean_episode_ratios:
                 json_metrics["clean_episode_ratio"] = float(np.mean(clean_episode_ratios))
+            if attack_epsilon_means:
+                json_metrics["attack_relative_epsilon_mean"] = float(np.mean(attack_epsilon_means))
+            if adaptive_episode_ratios:
+                json_metrics["adaptive_episode_ratio"] = float(np.mean(adaptive_episode_ratios))
             if comm_stale_ratios:
                 json_metrics["comm_stale_ratio"] = float(np.mean(comm_stale_ratios))
             if critic_info_drop_ratios:
@@ -1711,9 +1746,10 @@ class SMACRunner(Runner):
             self._vita_comm_malicious_senders = self._vita_sample_comm_malicious_senders(
                 self.n_rollout_threads, self.num_agents
             )
-            self._vita_train_attack_scales = self._vita_sample_episode_attack_scales(
-                self.n_rollout_threads
-            )
+            attack_profiles = self._vita_sample_episode_attack_profiles(self.n_rollout_threads)
+            self._vita_train_attack_scales = attack_profiles["scale"]
+            self._vita_train_attack_epsilons = attack_profiles["relative_epsilon"]
+            self._vita_train_attack_adaptive = attack_profiles["adaptive"]
             self._vita_node_attack_senders = self._vita_sample_node_attack_senders(
                 self.n_rollout_threads,
                 alive=self._vita_alive,
@@ -1847,6 +1883,13 @@ class SMACRunner(Runner):
                 step_context_kwargs["neighbor_sender_ids"] = neighbor_idx.reshape(
                     -1, neighbor_idx.shape[2]
                 )
+                step_context_kwargs["attack_relative_epsilon"] = np.repeat(
+                    self._vita_train_attack_epsilons, self.num_agents
+                ).reshape(-1, 1)
+                if self._vita_attack_mix_config.mode == MIXED_ADAPTIVE_ATTACK_TRAINING_MODE:
+                    step_context_kwargs["attack_adaptive_mask"] = np.repeat(
+                        self._vita_train_attack_adaptive, self.num_agents
+                    ).reshape(-1, 1)
             self.trainer.policy.set_step_context(
                 neighbor_obs.reshape(-1, neighbor_obs.shape[2], neighbor_obs.shape[3]),
                 neighbor_masks.reshape(-1, neighbor_masks.shape[2], 1),
@@ -1869,6 +1912,13 @@ class SMACRunner(Runner):
             actions = self._sanitize_actions(actions, self.buffer.available_actions[step])
 
         if self._uses_neighbor_comm():
+            if self.algorithm_name == "rvita" and self._vita_attack_mix_config.mode == MIXED_ADAPTIVE_ATTACK_TRAINING_MODE:
+                neighbor_node_attack_direction = np.asarray(
+                    self.trainer.policy._neighbor_node_attack_direction, dtype=np.float32
+                ).reshape(neighbor_node_attack_direction.shape)
+                neighbor_channel_noise = np.asarray(
+                    self.trainer.policy._neighbor_channel_noise, dtype=np.float32
+                ).reshape(neighbor_channel_noise.shape)
             posterior = getattr(self.trainer.policy, "last_node_attack_posterior", None)
             if posterior is not None and self.algorithm_name == "rvita":
                 posterior = np.asarray(posterior, dtype=np.float32).reshape(
@@ -1913,6 +1963,7 @@ class SMACRunner(Runner):
                 neighbor_channel_masks,
                 neighbor_node_attack_direction,
                 neighbor_channel_noise,
+                np.repeat(self._vita_train_attack_epsilons[:, None], self.num_agents, axis=1)[..., None],
                 online_context,
                 comm_drop_ratio,
                 comm_stale_ratio,
@@ -1923,7 +1974,7 @@ class SMACRunner(Runner):
     def insert(self, data):
         if self._uses_neighbor_comm():
             obs, share_obs, rewards, dones, infos, available_actions, \
-                values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_node_attack_direction, neighbor_channel_noise, online_context = data
+                values, actions, action_log_probs, rnn_states, rnn_states_critic, neighbor_obs, neighbor_rnn_states, neighbor_masks, neighbor_node_prior, neighbor_actions, neighbor_malicious, neighbor_channel_masks, neighbor_node_attack_direction, neighbor_channel_noise, attack_relative_epsilon, online_context = data
         else:
             obs, share_obs, rewards, dones, infos, available_actions, \
                 values, actions, action_log_probs, rnn_states, rnn_states_critic = data
@@ -1968,6 +2019,7 @@ class SMACRunner(Runner):
                 neighbor_channel_masks=neighbor_channel_masks,
                 neighbor_node_attack_direction=neighbor_node_attack_direction,
                 neighbor_channel_noise=neighbor_channel_noise,
+                attack_relative_epsilon=attack_relative_epsilon,
                 online_context=online_context,
             )
             self._vita_patch_context_history_for_resets(
@@ -2209,15 +2261,26 @@ class SMACRunner(Runner):
                         self._vita_comm_malicious_senders[idx] = False
                     else:
                         self._vita_comm_malicious_senders[idx] = sampled
-                    scale_sampler = getattr(self, "_vita_sample_episode_attack_scales", None)
-                    if callable(scale_sampler):
-                        sampled_scales = scale_sampler(int(idx.sum()))
+                    profile_sampler = getattr(self, "_vita_sample_episode_attack_profiles", None)
+                    if callable(profile_sampler):
+                        sampled_profiles = profile_sampler(int(idx.sum()))
                     else:
-                        sampled_scales = np.ones(int(idx.sum()), dtype=np.float32)
+                        sampled_profiles = {
+                            "scale": np.ones(int(idx.sum()), dtype=np.float32),
+                            "relative_epsilon": np.full(int(idx.sum()), self._vita_shared_attack_epsilon, dtype=np.float32),
+                            "adaptive": np.zeros(int(idx.sum()), dtype=np.uint8),
+                        }
+                    sampled_scales = sampled_profiles["scale"]
                     current_scales = getattr(self, "_vita_train_attack_scales", None)
                     if current_scales is None or current_scales.shape != alive.shape[:1]:
                         self._vita_train_attack_scales = np.ones(alive.shape[0], dtype=np.float32)
                     self._vita_train_attack_scales[idx] = sampled_scales
+                    if self._vita_train_attack_epsilons is None or self._vita_train_attack_epsilons.shape != alive.shape[:1]:
+                        self._vita_train_attack_epsilons = np.full(alive.shape[0], self._vita_shared_attack_epsilon, dtype=np.float32)
+                    self._vita_train_attack_epsilons[idx] = sampled_profiles["relative_epsilon"]
+                    if self._vita_train_attack_adaptive is None or self._vita_train_attack_adaptive.shape != alive.shape[:1]:
+                        self._vita_train_attack_adaptive = np.zeros(alive.shape[0], dtype=np.uint8)
+                    self._vita_train_attack_adaptive[idx] = sampled_profiles["adaptive"]
                     node_sampled = self._vita_sample_node_attack_senders(
                         int(idx.sum()),
                         alive=alive[idx],

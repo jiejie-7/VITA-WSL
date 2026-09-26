@@ -74,6 +74,7 @@ class NodeAttackModel(nn.Module):
         *,
         training: bool = False,
         perturb_direction: torch.Tensor | None = None,
+        relative_epsilon: torch.Tensor | None = None,
     ) -> Dict[str, torch.Tensor]:
         zero_score = torch.zeros(
             sender_feat.size(0),
@@ -142,7 +143,7 @@ class NodeAttackModel(nn.Module):
                 sender_feat,
                 attack_mask,
                 perturb_direction,
-                self.shared_attack_epsilon,
+                self.shared_attack_epsilon if relative_epsilon is None else relative_epsilon,
             )
         else:
             delta_feat = legacy_cyclic_relative_delta(

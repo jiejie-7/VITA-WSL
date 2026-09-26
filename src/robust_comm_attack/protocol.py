@@ -11,6 +11,7 @@ DEFAULT_DIRECTION_BANK_SEED = 71337
 LEGACY_PROTOCOL_ID = "jnl_legacy_v1"
 FIXED_ATTACK_TRAINING_MODE = "fixed"
 MIXED_ATTACK_TRAINING_MODE = "mixed"
+MIXED_ADAPTIVE_ATTACK_TRAINING_MODE = "mixed_adaptive"
 
 
 @dataclass(frozen=True)
@@ -48,10 +49,17 @@ class EpisodeAttackMixConfig:
     clean_episode_prob: float = 0.0
     scale_min: float = 1.0
     scale_max: float = 1.0
+    adaptive_fraction: float = 0.5
+    relative_epsilon_min: float = 0.4
+    relative_epsilon_max: float = 0.8
 
     def __post_init__(self) -> None:
         mode = str(self.mode).strip().lower()
-        if mode not in {FIXED_ATTACK_TRAINING_MODE, MIXED_ATTACK_TRAINING_MODE}:
+        if mode not in {
+            FIXED_ATTACK_TRAINING_MODE,
+            MIXED_ATTACK_TRAINING_MODE,
+            MIXED_ADAPTIVE_ATTACK_TRAINING_MODE,
+        }:
             raise ValueError(f"Unsupported attack training mode {self.mode!r}")
         if not 0.0 <= float(self.clean_episode_prob) <= 1.0:
             raise ValueError("clean_episode_prob must be in [0, 1]")
@@ -59,6 +67,11 @@ class EpisodeAttackMixConfig:
             raise ValueError("scale_min must be non-negative")
         if float(self.scale_max) < float(self.scale_min):
             raise ValueError("scale_max must be greater than or equal to scale_min")
+        if mode == MIXED_ADAPTIVE_ATTACK_TRAINING_MODE:
+            if not 0.0 <= float(self.adaptive_fraction) <= 1.0:
+                raise ValueError("adaptive_fraction must be in [0, 1]")
+            if not 0.0 <= float(self.relative_epsilon_min) <= float(self.relative_epsilon_max) <= 2.0:
+                raise ValueError("relative epsilon range must be within [0, 2]")
 
 
 def sample_episode_attack_scales(rng, batch_size, config: EpisodeAttackMixConfig):
@@ -90,6 +103,25 @@ def sample_episode_attack_scales(rng, batch_size, config: EpisodeAttackMixConfig
         ).astype(np.float32)
     scales[clean] = 0.0
     return scales
+
+
+def sample_episode_attack_profiles(rng, batch_size, config: EpisodeAttackMixConfig, *, default_epsilon):
+    """Sample replayable per-episode load, radius, and adaptive-attack flag."""
+    scales = sample_episode_attack_scales(rng, batch_size, config)
+    epsilon = np.full(int(batch_size), float(default_epsilon), dtype=np.float32)
+    adaptive = np.zeros(int(batch_size), dtype=np.uint8)
+    if str(config.mode).strip().lower() == MIXED_ADAPTIVE_ATTACK_TRAINING_MODE:
+        epsilon = rng.uniform(
+            float(config.relative_epsilon_min),
+            float(config.relative_epsilon_max),
+            size=int(batch_size),
+        ).astype(np.float32)
+        adaptive = (
+            (rng.rand(int(batch_size)) < float(config.adaptive_fraction))
+            & (scales > 0.0)
+        ).astype(np.uint8)
+        epsilon[scales <= 0.0] = 0.0
+    return {"scale": scales, "relative_epsilon": epsilon, "adaptive": adaptive}
 
 
 def sample_budgeted_mask(rng, valid_mask, budget):
@@ -312,13 +344,21 @@ def apply_relative_norm_preserving_attack(
             f"{tuple(messages.shape)}"
         )
 
-    ratio = float(relative_epsilon)
-    if not 0.0 <= ratio <= 2.0:
+    ratio = torch.as_tensor(relative_epsilon, device=messages.device, dtype=messages.dtype)
+    if ratio.ndim == 1:
+        ratio = ratio.reshape(-1, *([1] * (messages.ndim - 1)))
+    while ratio.ndim < messages.ndim:
+        ratio = ratio.unsqueeze(-1)
+    if not bool(torch.isfinite(ratio).all()) or bool(((ratio < 0.0) | (ratio > 2.0)).any()):
         raise ValueError("relative_epsilon must be in [0, 2]")
+    try:
+        torch.broadcast_shapes(ratio.shape, (*messages.shape[:-1], 1))
+    except RuntimeError as exc:
+        raise ValueError("relative_epsilon cannot broadcast to messages") from exc
     clean_mask = torch.nan_to_num(
         attack_mask.float(), nan=0.0, posinf=1.0, neginf=0.0
     ).clamp(0.0, 1.0)
-    if ratio == 0.0 or not bool((clean_mask > 0.0).any()):
+    if not bool((ratio > 0.0).any()) or not bool((clean_mask > 0.0).any()):
         return messages, torch.zeros_like(messages)
 
     norm = messages.norm(p=2, dim=-1, keepdim=True)
@@ -343,8 +383,7 @@ def apply_relative_norm_preserving_attack(
         fallback / fallback.norm(p=2, dim=-1, keepdim=True).clamp_min(1e-6),
     )
 
-    half_ratio = messages.new_tensor(ratio / 2.0)
-    angle = 2.0 * torch.asin(half_ratio)
+    angle = 2.0 * torch.asin(ratio / 2.0)
     rotated = norm * (
         torch.cos(angle) * unit_message + torch.sin(angle) * tangent
     )

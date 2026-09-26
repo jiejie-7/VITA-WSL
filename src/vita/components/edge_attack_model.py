@@ -72,6 +72,7 @@ class EdgeAttackModel(nn.Module):
         stale_mask: torch.Tensor | None = None,
         perturb_mask: torch.Tensor | None = None,
         perturb_delta: torch.Tensor | None = None,
+        relative_epsilon: torch.Tensor | None = None,
         training: bool = False,
     ) -> Dict[str, torch.Tensor]:
         del receiver_context, node_attack_mask, training
@@ -120,7 +121,7 @@ class EdgeAttackModel(nn.Module):
                 sender_messages,
                 perturb_mask,
                 perturb_delta,
-                self.shared_attack_epsilon,
+                self.shared_attack_epsilon if relative_epsilon is None else relative_epsilon,
             )
         elif self.joint_attack_protocol == REALISTIC_HETEROGENEOUS_PROTOCOL_V1:
             if perturb_delta is None:

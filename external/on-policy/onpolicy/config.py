@@ -398,14 +398,20 @@ def get_config():
     parser.add_argument("--vita_edge_attack_perturb_scale", type=float, default=0.25,
                         help="Perturbation strength for internal edge attacks.")
     parser.add_argument("--vita_attack_training_mode", type=str, default="fixed",
-                        choices=["fixed", "mixed"],
-                        help="Use fixed attack budgets or episode-level mixed attack training.")
+                        choices=["fixed", "mixed", "mixed_adaptive"],
+                        help="Use fixed budgets, random load, or random load with mixed adaptive directions.")
     parser.add_argument("--vita_attack_clean_episode_prob", type=float, default=0.0,
                         help="Clean episode probability when mixed attack training is enabled.")
     parser.add_argument("--vita_attack_scale_min", type=float, default=1.0,
                         help="Minimum episode-level attack budget multiplier.")
     parser.add_argument("--vita_attack_scale_max", type=float, default=1.0,
                         help="Maximum episode-level attack budget multiplier.")
+    parser.add_argument("--vita_attack_adaptive_fraction", type=float, default=0.5,
+                        help="Fraction of attacked episodes using one-step decision-aware directions in mixed_adaptive mode.")
+    parser.add_argument("--vita_attack_epsilon_min", type=float, default=0.4,
+                        help="Minimum per-episode relative message attack radius in mixed_adaptive mode.")
+    parser.add_argument("--vita_attack_epsilon_max", type=float, default=0.8,
+                        help="Maximum per-episode relative message attack radius in mixed_adaptive mode.")
     parser.add_argument("--vita_edge_attack_relative_perturb", action="store_true", default=False,
                         help="Scale edge perturbations relative to each message L2 norm.")
     parser.add_argument("--vita_joint_attack_protocol", type=str, default="legacy",
@@ -417,9 +423,9 @@ def get_config():
     parser.add_argument("--vita_shared_attack_epsilon", type=float, default=0.25,
                         help="Shared node/link attack radius; relative to message norm for shared_relative_random_v1.")
     parser.add_argument("--vita_attack_pgd_steps", type=int, default=5,
-                        help="Evaluation-only decision-aware PGD ascent steps.")
+                        help="Decision-aware direction ascent steps (set to 1 for mixed_adaptive training).")
     parser.add_argument("--vita_attack_pgd_step_size", type=float, default=0.5,
-                        help="Evaluation-only PGD step size in direction space.")
+                        help="Decision-aware direction step size.")
     parser.add_argument("--vita_enable_dynamic_topk", action="store_true", default=False,
                         help="Enable receiver-adaptive dynamic top-k communication selection.")
     parser.add_argument("--vita_dynamic_topk_min_k", type=int, default=1,

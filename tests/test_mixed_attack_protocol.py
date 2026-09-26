@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import torch
 import yaml
 
 from robust_comm_attack import (
@@ -12,6 +13,8 @@ from robust_comm_attack import (
     sample_budgeted_mask,
     sample_disjoint_budgeted_masks,
     sample_episode_attack_scales,
+    sample_episode_attack_profiles,
+    apply_relative_norm_preserving_attack,
 )
 from src.algorithms.onpolicy_baseline import build_onpolicy_smac_args
 
@@ -61,6 +64,39 @@ def test_fixed_mode_remains_exactly_one():
     )
     scales = sample_episode_attack_scales(np.random.RandomState(5), 8, config)
     assert np.array_equal(scales, np.ones(8, dtype=np.float32))
+
+
+def test_adaptive_mix_has_clean_random_and_adaptive_episodes():
+    config = EpisodeAttackMixConfig(
+        mode="mixed_adaptive", clean_episode_prob=0.2,
+        scale_min=0.5, scale_max=1.5,
+        adaptive_fraction=0.5, relative_epsilon_min=0.4,
+        relative_epsilon_max=0.8,
+    )
+    profiles = sample_episode_attack_profiles(
+        np.random.RandomState(19), 100_000, config, default_epsilon=0.8,
+    )
+    clean = profiles["scale"] == 0
+    adaptive = profiles["adaptive"].astype(bool)
+    random_attacked = ~clean & ~adaptive
+    assert abs(float(clean.mean()) - 0.2) < 0.01
+    assert abs(float(adaptive.mean()) - 0.4) < 0.01
+    assert abs(float(random_attacked.mean()) - 0.4) < 0.01
+    assert np.all(profiles["relative_epsilon"][clean] == 0)
+    assert np.all(profiles["relative_epsilon"][~clean] >= 0.4)
+    assert np.all(profiles["relative_epsilon"][~clean] <= 0.8)
+
+
+def test_relative_attack_accepts_per_environment_radius():
+    torch.manual_seed(13)
+    messages = torch.randn(3, 4, 8)
+    radii = torch.tensor([[0.0], [0.4], [0.8]])
+    attacked, delta = apply_relative_norm_preserving_attack(
+        messages, torch.ones(3, 4, 1), torch.randn_like(messages), radii,
+    )
+    relative_distance = delta.norm(dim=-1) / messages.norm(dim=-1)
+    assert torch.allclose(relative_distance, radii, atol=1e-5)
+    assert torch.allclose(attacked.norm(dim=-1), messages.norm(dim=-1), atol=1e-5)
 
 
 def test_vector_budget_supports_clean_and_per_environment_loads():

@@ -68,6 +68,11 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
             (self.episode_length, self.n_rollout_threads, num_agents, self.vita_max_neighbors, latent_dim),
             dtype=np.float32,
         )
+        self.attack_relative_epsilon = np.full(
+            (self.episode_length, self.n_rollout_threads, num_agents, 1),
+            float(getattr(args, "vita_shared_attack_epsilon", 0.25)),
+            dtype=np.float32,
+        )
         predictor_hidden_dim = int(
             getattr(args, "vita_online_predictor_hidden_dim", 64) or 64
         )
@@ -107,6 +112,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
         neighbor_channel_noise,
         neighbor_node_prior=None,
         neighbor_node_attack_direction=None,
+        attack_relative_epsilon=None,
         online_context=None,
     ):
         step = int(self.step)
@@ -143,6 +149,8 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
             self.neighbor_node_attack_direction[step] = 0.0
         else:
             self.neighbor_node_attack_direction[step] = neighbor_node_attack_direction.copy()
+        if attack_relative_epsilon is not None:
+            self.attack_relative_epsilon[step] = attack_relative_epsilon.copy()
         if online_context is None:
             self.online_context[step] = 0.0
         else:
@@ -182,6 +190,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
         neighbor_node_attack_direction = self.neighbor_node_attack_direction.reshape(
             -1, *self.neighbor_node_attack_direction.shape[3:]
         )
+        attack_relative_epsilon = self.attack_relative_epsilon.reshape(-1, 1)
         online_context = self.online_context.reshape(
             -1, *self.online_context.shape[3:]
         )
@@ -209,6 +218,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
             neighbor_channel_masks_batch = neighbor_channel_masks[indices]
             neighbor_channel_noise_batch = neighbor_channel_noise[indices]
             neighbor_node_attack_direction_batch = neighbor_node_attack_direction[indices]
+            attack_relative_epsilon_batch = attack_relative_epsilon[indices]
             online_context_batch = online_context[indices]
             rnn_states_batch = rnn_states[indices]
             rnn_states_critic_batch = rnn_states_critic[indices]
@@ -237,6 +247,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
                 neighbor_channel_masks_batch,
                 neighbor_node_attack_direction_batch,
                 neighbor_channel_noise_batch,
+                attack_relative_epsilon_batch,
                 neighbor_malicious_batch,
                 online_context_batch,
                 rnn_states_batch,
@@ -299,6 +310,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
         neighbor_node_attack_direction = self.neighbor_node_attack_direction.reshape(
             -1, batch_size, *self.neighbor_node_attack_direction.shape[3:]
         )
+        attack_relative_epsilon = self.attack_relative_epsilon.reshape(-1, batch_size, 1)
         online_context = self.online_context.reshape(
             -1, batch_size, *self.online_context.shape[3:]
         )
@@ -326,6 +338,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
             neighbor_channel_masks_batch = []
             neighbor_channel_noise_batch = []
             neighbor_node_attack_direction_batch = []
+            attack_relative_epsilon_batch = []
             online_context_batch = []
             rnn_states_batch = []
             rnn_states_critic_batch = []
@@ -351,6 +364,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
                 neighbor_channel_masks_batch.append(neighbor_channel_masks[:, ind])
                 neighbor_channel_noise_batch.append(neighbor_channel_noise[:, ind])
                 neighbor_node_attack_direction_batch.append(neighbor_node_attack_direction[:, ind])
+                attack_relative_epsilon_batch.append(attack_relative_epsilon[:, ind])
                 online_context_batch.append(online_context[:, ind])
                 rnn_states_batch.append(rnn_states[0:1, ind])
                 rnn_states_critic_batch.append(rnn_states_critic[0:1, ind])
@@ -376,6 +390,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
             neighbor_channel_masks_batch = np.stack(neighbor_channel_masks_batch, 1)
             neighbor_channel_noise_batch = np.stack(neighbor_channel_noise_batch, 1)
             neighbor_node_attack_direction_batch = np.stack(neighbor_node_attack_direction_batch, 1)
+            attack_relative_epsilon_batch = np.stack(attack_relative_epsilon_batch, 1)
             online_context_batch = np.stack(online_context_batch, 1)
             actions_batch = np.stack(actions_batch, 1)
             if self.available_actions is not None:
@@ -401,6 +416,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
             neighbor_channel_masks_batch = _flatten(T, N, neighbor_channel_masks_batch)
             neighbor_channel_noise_batch = _flatten(T, N, neighbor_channel_noise_batch)
             neighbor_node_attack_direction_batch = _flatten(T, N, neighbor_node_attack_direction_batch)
+            attack_relative_epsilon_batch = _flatten(T, N, attack_relative_epsilon_batch)
             online_context_batch = _flatten(T, N, online_context_batch)
             actions_batch = _flatten(T, N, actions_batch)
             if self.available_actions is not None:
@@ -424,6 +440,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
                 neighbor_channel_masks_batch,
                 neighbor_node_attack_direction_batch,
                 neighbor_channel_noise_batch,
+                attack_relative_epsilon_batch,
                 neighbor_malicious_batch,
                 online_context_batch,
                 rnn_states_batch,
@@ -493,6 +510,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
         neighbor_node_attack_direction = self.neighbor_node_attack_direction.transpose(
             1, 2, 0, 3, 4
         ).reshape(-1, *self.neighbor_node_attack_direction.shape[3:])
+        attack_relative_epsilon = _cast(self.attack_relative_epsilon)
         online_context = self.online_context.transpose(
             1, 2, 0, 3, 4
         ).reshape(-1, *self.online_context.shape[3:])
@@ -524,6 +542,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
             neighbor_channel_masks_batch = []
             neighbor_channel_noise_batch = []
             neighbor_node_attack_direction_batch = []
+            attack_relative_epsilon_batch = []
             online_context_batch = []
             rnn_states_batch = []
             rnn_states_critic_batch = []
@@ -549,6 +568,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
                 neighbor_channel_masks_batch.append(neighbor_channel_masks[ind : ind + data_chunk_length])
                 neighbor_channel_noise_batch.append(neighbor_channel_noise[ind : ind + data_chunk_length])
                 neighbor_node_attack_direction_batch.append(neighbor_node_attack_direction[ind : ind + data_chunk_length])
+                attack_relative_epsilon_batch.append(attack_relative_epsilon[ind : ind + data_chunk_length])
                 online_context_batch.append(
                     online_context[ind : ind + data_chunk_length]
                 )
@@ -576,6 +596,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
             neighbor_channel_masks_batch = np.stack(neighbor_channel_masks_batch, axis=1)
             neighbor_channel_noise_batch = np.stack(neighbor_channel_noise_batch, axis=1)
             neighbor_node_attack_direction_batch = np.stack(neighbor_node_attack_direction_batch, axis=1)
+            attack_relative_epsilon_batch = np.stack(attack_relative_epsilon_batch, axis=1)
             online_context_batch = np.stack(online_context_batch, axis=1)
             actions_batch = np.stack(actions_batch, axis=1)
             if self.available_actions is not None:
@@ -601,6 +622,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
             neighbor_channel_masks_batch = _flatten(L, N, neighbor_channel_masks_batch)
             neighbor_channel_noise_batch = _flatten(L, N, neighbor_channel_noise_batch)
             neighbor_node_attack_direction_batch = _flatten(L, N, neighbor_node_attack_direction_batch)
+            attack_relative_epsilon_batch = _flatten(L, N, attack_relative_epsilon_batch)
             online_context_batch = _flatten(L, N, online_context_batch)
             actions_batch = _flatten(L, N, actions_batch)
             if self.available_actions is not None:
@@ -624,6 +646,7 @@ class SharedVITAReplayBuffer(SharedReplayBuffer):
                 neighbor_channel_masks_batch,
                 neighbor_node_attack_direction_batch,
                 neighbor_channel_noise_batch,
+                attack_relative_epsilon_batch,
                 neighbor_malicious_batch,
                 online_context_batch,
                 rnn_states_batch,

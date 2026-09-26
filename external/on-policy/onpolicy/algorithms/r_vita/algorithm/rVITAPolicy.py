@@ -385,6 +385,8 @@ class R_VITAPolicy:
         self._neighbor_channel_masks: Optional[np.ndarray] = None
         self._neighbor_channel_noise: Optional[np.ndarray] = None
         self._neighbor_node_attack_direction: Optional[np.ndarray] = None
+        self._attack_relative_epsilon: Optional[np.ndarray] = None
+        self._attack_adaptive_mask: Optional[np.ndarray] = None
         self._neighbor_sender_ids: Optional[np.ndarray] = None
         self._online_summary_evidence: Optional[np.ndarray] = None
         self._online_summary_confidence: Optional[np.ndarray] = None
@@ -459,6 +461,8 @@ class R_VITAPolicy:
         neighbor_channel_masks: Optional[np.ndarray] = None,
         neighbor_channel_noise: Optional[np.ndarray] = None,
         neighbor_node_attack_direction: Optional[np.ndarray] = None,
+        attack_relative_epsilon: Optional[np.ndarray] = None,
+        attack_adaptive_mask: Optional[np.ndarray] = None,
         online_summary_evidence: Optional[np.ndarray] = None,
         neighbor_sender_ids: Optional[np.ndarray] = None,
         online_summary_confidence: Optional[np.ndarray] = None,
@@ -474,6 +478,8 @@ class R_VITAPolicy:
         self._neighbor_channel_masks = neighbor_channel_masks
         self._neighbor_channel_noise = neighbor_channel_noise
         self._neighbor_node_attack_direction = neighbor_node_attack_direction
+        self._attack_relative_epsilon = attack_relative_epsilon
+        self._attack_adaptive_mask = attack_adaptive_mask
         self._online_summary_evidence = online_summary_evidence
         self._neighbor_sender_ids = neighbor_sender_ids
         self._online_summary_confidence = online_summary_confidence
@@ -633,6 +639,9 @@ class R_VITAPolicy:
             neighbor_node_attack_direction = check(self._neighbor_node_attack_direction).to(
                 device=self.device, dtype=torch.float32
             )
+        attack_relative_epsilon = None if self._attack_relative_epsilon is None else check(
+            self._attack_relative_epsilon
+        ).to(device=self.device, dtype=torch.float32)
         if rnn_states_actor.dim() != 3 or rnn_states_actor.size(1) != 1:
             raise ValueError("VITA expects rnn_states_actor to have shape [B, 1, H].")
         if rnn_states_critic.dim() != 3 or rnn_states_critic.size(1) != 1:
@@ -641,6 +650,33 @@ class R_VITAPolicy:
         obs_seq = self._reshape_obs_seq(obs)
         state = self._extract_current_state(cent_obs)
         neighbor_seq = self._reshape_neighbor_seq(neighbor_obs)
+
+        if self._attack_adaptive_mask is not None and self.agent.comm_enabled and self.agent.comm_strength > 0.0:
+            adaptive_mask = check(self._attack_adaptive_mask).to(device=self.device, dtype=torch.float32)
+            if bool((adaptive_mask > 0.5).any()):
+                if any(value is None for value in (
+                    neighbor_channel_masks, neighbor_channel_noise,
+                    neighbor_malicious, neighbor_node_attack_direction,
+                )):
+                    raise RuntimeError("mixed adaptive VITA attack context is incomplete")
+                neighbor_node_attack_direction, neighbor_channel_noise = self._decision_aware_attack_directions(
+                    obs_seq=obs_seq,
+                    neighbor_seq=neighbor_seq,
+                    neighbor_masks=neighbor_masks,
+                    neighbor_channel_masks=neighbor_channel_masks,
+                    neighbor_channel_noise=neighbor_channel_noise,
+                    neighbor_actions=neighbor_actions,
+                    neighbor_malicious=neighbor_malicious,
+                    neighbor_node_prior=neighbor_node_prior,
+                    node_attack_direction=neighbor_node_attack_direction,
+                    rnn_states_actor=rnn_states_actor,
+                    masks=masks,
+                    available_actions=available_actions,
+                    adaptive_mask=adaptive_mask,
+                    attack_relative_epsilon=attack_relative_epsilon,
+                )
+                self._neighbor_node_attack_direction = neighbor_node_attack_direction.detach().cpu().numpy()
+                self._neighbor_channel_noise = neighbor_channel_noise.detach().cpu().numpy()
 
         out = self.agent.act(
             obs_seq,
@@ -657,6 +693,7 @@ class R_VITAPolicy:
             masks,
             available_actions,
             node_attack_direction=neighbor_node_attack_direction,
+            attack_relative_epsilon=attack_relative_epsilon,
             deterministic=deterministic,
             **self._online_step_kwargs(),
         )
@@ -705,6 +742,7 @@ class R_VITAPolicy:
         neighbor_channel_masks,
         neighbor_node_attack_direction,
         neighbor_channel_noise,
+        attack_relative_epsilon,
         neighbor_malicious,
         online_context,
         action,
@@ -736,6 +774,7 @@ class R_VITAPolicy:
             None if neighbor_node_attack_direction is None else check(neighbor_node_attack_direction).to(device=self.device, dtype=torch.float32)
         )
         neighbor_channel_noise = None if neighbor_channel_noise is None else check(neighbor_channel_noise).to(device=self.device, dtype=torch.float32)
+        attack_relative_epsilon = None if attack_relative_epsilon is None else check(attack_relative_epsilon).to(device=self.device, dtype=torch.float32)
         neighbor_malicious = None if neighbor_malicious is None else check(neighbor_malicious).to(device=self.device, dtype=torch.float32)
         online_context = (
             None if online_context is None else check(online_context).to(device=self.device, dtype=torch.float32)
@@ -773,6 +812,7 @@ class R_VITAPolicy:
                 masks,
                 available_actions,
                 node_attack_direction=neighbor_node_attack_direction,
+                attack_relative_epsilon=attack_relative_epsilon,
                 **self._unpack_online_context(online_context),
             )
             log_probs = eval_out["log_probs"]
@@ -906,6 +946,8 @@ class R_VITAPolicy:
             )
         if neighbor_channel_noise is not None:
             neighbor_channel_noise = neighbor_channel_noise.view(T, N, neighbor_channel_noise.size(1), neighbor_channel_noise.size(2))
+        if attack_relative_epsilon is not None:
+            attack_relative_epsilon = attack_relative_epsilon.view(T, N, 1)
         if neighbor_malicious is not None:
             neighbor_malicious = neighbor_malicious.view(T, N, neighbor_malicious.size(1), -1)
         if online_context is not None:
@@ -967,6 +1009,9 @@ class R_VITAPolicy:
                 available_actions[t] if available_actions is not None else None,
                 node_attack_direction=(
                     None if neighbor_node_attack_direction is None else neighbor_node_attack_direction[t]
+                ),
+                attack_relative_epsilon=(
+                    None if attack_relative_epsilon is None else attack_relative_epsilon[t]
                 ),
                 **self._unpack_online_context(
                     None if online_context is None else online_context[t]
@@ -1045,6 +1090,8 @@ class R_VITAPolicy:
         rnn_states_actor: torch.Tensor,
         masks: torch.Tensor,
         available_actions: torch.Tensor | None,
+        adaptive_mask: torch.Tensor | None = None,
+        attack_relative_epsilon: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if self._neighbor_sender_ids is None:
             raise RuntimeError(
@@ -1061,6 +1108,8 @@ class R_VITAPolicy:
         affected = (
             torch.maximum(node_mask, edge_mask).amax(dim=1) > 0.5
         ).to(neighbor_masks.dtype)
+        if adaptive_mask is not None:
+            affected = affected * adaptive_mask
         if not bool((affected > 0.0).any()):
             self.last_attack_debug = {
                 "action_kl": 0.0,
@@ -1089,6 +1138,7 @@ class R_VITAPolicy:
                 masks,
                 available_actions,
                 node_attack_direction=torch.zeros_like(node_attack_direction),
+                attack_relative_epsilon=attack_relative_epsilon,
                 **online_kwargs,
             ).detach()
 
@@ -1109,6 +1159,7 @@ class R_VITAPolicy:
                     masks,
                     available_actions,
                     node_attack_direction=node_direction,
+                    attack_relative_epsilon=attack_relative_epsilon,
                     **online_kwargs,
                 )
                 per_receiver_kl = _action_distribution_kl(
@@ -1126,8 +1177,8 @@ class R_VITAPolicy:
             ) = _optimize_attack_directions(
                 initial_node_direction=node_attack_direction,
                 initial_edge_direction=neighbor_channel_noise,
-                node_mask=node_mask,
-                edge_mask=edge_mask,
+                node_mask=node_mask if adaptive_mask is None else node_mask * adaptive_mask[:, None, :],
+                edge_mask=edge_mask if adaptive_mask is None else edge_mask * adaptive_mask[:, None, :],
                 sender_ids=sender_ids,
                 num_agents=self._num_agents,
                 steps=self._attack_pgd_steps,
@@ -1159,10 +1210,11 @@ class R_VITAPolicy:
                     "link_edges": float(edge_mask.sum().item()),
                     **optimization_debug,
                 }
-        return (
-            optimized_node_direction.detach(),
-            optimized_edge_direction.detach(),
-        )
+        if adaptive_mask is not None:
+            keep_optimized = adaptive_mask[:, None, :] > 0.5
+            optimized_node_direction = torch.where(keep_optimized, optimized_node_direction, node_attack_direction)
+            optimized_edge_direction = torch.where(keep_optimized, optimized_edge_direction, neighbor_channel_noise)
+        return optimized_node_direction.detach(), optimized_edge_direction.detach()
 
     def act(self, obs, rnn_states_actor, masks, available_actions=None, deterministic: bool = False):
         if self._neighbor_obs is None or self._neighbor_masks is None:
@@ -1195,6 +1247,10 @@ class R_VITAPolicy:
             neighbor_node_attack_direction = check(self._neighbor_node_attack_direction).to(
                 device=self.device, dtype=torch.float32
             )
+
+        attack_relative_epsilon = None if self._attack_relative_epsilon is None else check(
+            self._attack_relative_epsilon
+        ).to(device=self.device, dtype=torch.float32)
 
         obs_seq = self._reshape_obs_seq(obs)
         neighbor_seq = self._reshape_neighbor_seq(neighbor_obs)
@@ -1254,6 +1310,7 @@ class R_VITAPolicy:
             masks,
             available_actions,
             node_attack_direction=neighbor_node_attack_direction,
+            attack_relative_epsilon=attack_relative_epsilon,
             deterministic=deterministic,
             **self._online_step_kwargs(),
             return_debug=collect_debug,
