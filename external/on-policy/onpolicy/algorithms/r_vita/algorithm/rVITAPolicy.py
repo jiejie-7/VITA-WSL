@@ -674,6 +674,7 @@ class R_VITAPolicy:
                     available_actions=available_actions,
                     adaptive_mask=adaptive_mask,
                     attack_relative_epsilon=attack_relative_epsilon,
+                    collect_diagnostics=False,
                 )
                 self._neighbor_node_attack_direction = neighbor_node_attack_direction.detach().cpu().numpy()
                 self._neighbor_channel_noise = neighbor_channel_noise.detach().cpu().numpy()
@@ -1092,6 +1093,7 @@ class R_VITAPolicy:
         available_actions: torch.Tensor | None,
         adaptive_mask: torch.Tensor | None = None,
         attack_relative_epsilon: torch.Tensor | None = None,
+        collect_diagnostics: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if self._neighbor_sender_ids is None:
             raise RuntimeError(
@@ -1120,7 +1122,7 @@ class R_VITAPolicy:
                 "affected_receivers": 0.0,
                 "node_edges": 0.0,
                 "link_edges": 0.0,
-            }
+            } if collect_diagnostics else {}
             return node_attack_direction, neighbor_channel_noise
 
         online_kwargs = self._online_step_kwargs()
@@ -1184,32 +1186,36 @@ class R_VITAPolicy:
                 steps=self._attack_pgd_steps,
                 step_size=self._attack_pgd_step_size,
                 objective_fn=objective_fn,
+                compute_final_objective=collect_diagnostics,
             )
-            with torch.no_grad():
-                _, final_logits = objective_fn(
-                    optimized_node_direction,
-                    optimized_edge_direction,
-                )
-                final_kl = _action_distribution_kl(
-                    clean_logits, final_logits
-                )
-                final_flip = (
-                    clean_logits.argmax(dim=-1)
-                    != final_logits.argmax(dim=-1)
-                ).to(final_kl.dtype).unsqueeze(-1)
-                denom = affected.sum().clamp_min(1.0)
-                self.last_attack_debug = {
-                    "action_kl": float(
-                        ((final_kl * affected).sum() / denom).item()
-                    ),
-                    "action_flip_rate": float(
-                        ((final_flip * affected).sum() / denom).item()
-                    ),
-                    "affected_receivers": float(affected.sum().item()),
-                    "node_edges": float(node_mask.sum().item()),
-                    "link_edges": float(edge_mask.sum().item()),
-                    **optimization_debug,
-                }
+            if collect_diagnostics:
+                with torch.no_grad():
+                    _, final_logits = objective_fn(
+                        optimized_node_direction,
+                        optimized_edge_direction,
+                    )
+                    final_kl = _action_distribution_kl(
+                        clean_logits, final_logits
+                    )
+                    final_flip = (
+                        clean_logits.argmax(dim=-1)
+                        != final_logits.argmax(dim=-1)
+                    ).to(final_kl.dtype).unsqueeze(-1)
+                    denom = affected.sum().clamp_min(1.0)
+                    self.last_attack_debug = {
+                        "action_kl": float(
+                            ((final_kl * affected).sum() / denom).item()
+                        ),
+                        "action_flip_rate": float(
+                            ((final_flip * affected).sum() / denom).item()
+                        ),
+                        "affected_receivers": float(affected.sum().item()),
+                        "node_edges": float(node_mask.sum().item()),
+                        "link_edges": float(edge_mask.sum().item()),
+                        **optimization_debug,
+                    }
+            else:
+                self.last_attack_debug = {}
         if adaptive_mask is not None:
             keep_optimized = adaptive_mask[:, None, :] > 0.5
             optimized_node_direction = torch.where(keep_optimized, optimized_node_direction, node_attack_direction)

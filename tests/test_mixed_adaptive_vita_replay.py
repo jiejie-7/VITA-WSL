@@ -100,3 +100,67 @@ def test_vita_buffer_replays_episode_radius():
     assert set(np.unique(sample[9]).tolist()) == {0.4, 0.8} or np.all(
         (sample[9] >= 0.4 - 1e-6) & (sample[9] <= 0.8 + 1e-6)
     )
+
+
+def test_skip_attack_diagnostics_preserves_rollout_actions():
+    torch.manual_seed(61)
+    rng = np.random.RandomState(61)
+    policy, _, _, _, _ = _policy_and_args()
+    policy.agent.eval()
+    batch, slots, hidden = 3, 2, 16
+    obs = rng.randn(batch, 6).astype(np.float32)
+    state = rng.randn(batch, 8).astype(np.float32)
+    neighbor_obs = rng.randn(batch, slots, 6).astype(np.float32)
+    masks = np.ones((batch, 1), dtype=np.float32)
+    neighbor_masks = np.ones((batch, slots, 1), dtype=np.float32)
+    malicious = np.zeros((batch, slots, 1), dtype=np.float32)
+    malicious[0, 0] = 1.0
+    malicious[2, 0] = 1.0
+    node_direction = rng.randn(batch, slots, hidden).astype(np.float32)
+    edge_direction = np.zeros_like(node_direction)
+    edge_direction[1, 0] = rng.randn(hidden).astype(np.float32)
+    sender_ids = np.array([[1, 2], [0, 2], [1, 0]], dtype=np.int64)
+    rnn = np.zeros((batch, 1, hidden), dtype=np.float32)
+    actions_context = np.zeros((batch, slots, 4), dtype=np.float32)
+    available_actions = np.ones((batch, 4), dtype=np.float32)
+    original_attack = policy._decision_aware_attack_directions
+
+    def rollout(collect_diagnostics):
+        policy.set_step_context(
+            neighbor_obs, neighbor_masks,
+            neighbor_actions=actions_context,
+            neighbor_malicious=malicious,
+            neighbor_node_prior=np.zeros_like(neighbor_masks),
+            neighbor_channel_masks=np.ones_like(neighbor_masks),
+            neighbor_channel_noise=edge_direction,
+            neighbor_node_attack_direction=node_direction,
+            neighbor_sender_ids=sender_ids,
+            attack_relative_epsilon=np.full((batch, 1), 0.6, dtype=np.float32),
+            attack_adaptive_mask=np.ones((batch, 1), dtype=np.float32),
+        )
+
+        def attack_with_diagnostics(**kwargs):
+            kwargs["collect_diagnostics"] = collect_diagnostics
+            return original_attack(**kwargs)
+
+        policy._decision_aware_attack_directions = attack_with_diagnostics
+        torch.manual_seed(97)
+        with torch.no_grad():
+            _, actions, log_probs, _, _ = policy.get_actions(
+                state, obs, rnn, rnn, masks, available_actions,
+            )
+        return (
+            policy._neighbor_node_attack_direction.copy(),
+            policy._neighbor_channel_noise.copy(),
+            actions.clone(),
+            log_probs.clone(),
+        )
+
+    with_diagnostics = rollout(True)
+    without_diagnostics = rollout(False)
+    for actual, expected in zip(without_diagnostics, with_diagnostics):
+        if isinstance(actual, np.ndarray):
+            np.testing.assert_array_equal(actual, expected)
+        else:
+            torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    assert policy.last_attack_debug == {}

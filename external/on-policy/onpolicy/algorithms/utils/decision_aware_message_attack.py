@@ -86,6 +86,7 @@ def optimize_attack_directions(
     steps: int,
     step_size: float,
     objective_fn,
+    compute_final_objective: bool = True,
 ):
     if initial_node_direction.shape != initial_edge_direction.shape:
         raise ValueError("node and edge directions must have identical shapes")
@@ -115,7 +116,7 @@ def optimize_attack_directions(
         objective, _ = objective_fn(node_variable, edge_variable)
         if objective.ndim != 0 or not bool(torch.isfinite(objective)):
             raise ValueError("PGD objective must be a finite scalar")
-        if step == 0:
+        if step == 0 and compute_final_objective:
             objective_start = float(objective.detach().item())
         if objective.requires_grad:
             node_grad, edge_grad = torch.autograd.grad(
@@ -141,6 +142,8 @@ def optimize_attack_directions(
             edge_direction + float(step_size) * edge_grad, edge_direction, edge_mask
         ).detach()
 
+    if not compute_final_objective:
+        return node_direction, edge_direction, {}
     final_objective, _ = objective_fn(node_direction, edge_direction)
     objective_end = float(final_objective.detach().item())
     return node_direction, edge_direction, {
