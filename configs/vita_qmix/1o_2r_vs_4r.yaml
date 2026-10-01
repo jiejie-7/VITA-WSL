@@ -1,0 +1,8 @@
+# The pinned PyMARL2 environment supplies Overlord/Roach unit handling.
+env_args:
+  map_name: 1o_2r_vs_4r
+  game_version: "4.10"
+  difficulty: "7"
+topology: local
+comm_sight_range: 9.0
+max_neighbors: 2

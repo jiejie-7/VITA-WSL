@@ -71,3 +71,9 @@ StarCraftII/
 
 # Papers / PDFs
 *.pdf
+
+# Isolated VITA-QMIX dependency, runtime, and smoke artifacts
+/external/pymarl2/
+/qmix-runs/
+*.th
+!/docs/VITA_QMIX_IMPLEMENTATION.md

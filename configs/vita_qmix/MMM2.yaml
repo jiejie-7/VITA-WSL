@@ -1,0 +1,8 @@
+# Official PyMARL2 qmix/qmix_att recipes need no MMM2-specific override.
+env_args:
+  map_name: MMM2
+  game_version: "4.10"
+  difficulty: "7"
+topology: local
+comm_sight_range: 9.0
+max_neighbors: 5
