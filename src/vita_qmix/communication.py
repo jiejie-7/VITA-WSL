@@ -20,11 +20,12 @@ class VITACommunication(nn.Module):
     _zero_scalar = VITAAgent._zero_scalar
     _masked_mean = staticmethod(VITAAgent._masked_mean)
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, message_input_dim=None):
         super().__init__()
         self.cfg = cfg
         h = cfg.hidden_dim
-        self.comm_encoder = FeatureEncoder(cfg.obs_dim, h, recurrent=True,
+        input_dim = cfg.obs_dim if message_input_dim is None else message_input_dim
+        self.comm_encoder = FeatureEncoder(input_dim, h, recurrent=True,
                                            feature_normalization=cfg.use_feature_normalization,
                                            orthogonal=cfg.use_orthogonal, use_relu=cfg.use_relu, layer_n=cfg.layer_n)
         self.neighbor_norm = nn.LayerNorm(h)
@@ -54,10 +55,14 @@ class VITACommunication(nn.Module):
         self.comm_dropout = nn.Dropout(cfg.comm_dropout)
         self.residual = GatedResidualBlock(h)
 
-    def encode(self, obs):
-        b, n, d = obs.shape
-        feat, _ = self.comm_encoder(obs.reshape(b * n, 1, d), None, None)
+    def encode(self, sender_inputs):
+        b, n, d = sender_inputs.shape
+        feat, _ = self.comm_encoder(sender_inputs.reshape(b * n, 1, d), None, None)
         return self.neighbor_norm(feat).reshape(b, n, -1)
+
+    def _edge_attack_probability(self, logits):
+        # The ablated edge head must not leak back into recovery or routing.
+        return logits.sigmoid() if self.cfg.enable_edge_trust else torch.zeros_like(logits)
 
     def forward(self, context, received, sender_mask, received_mask, prior, gate_strength, labels=None, loss_valid=None):
         """Labels change only supervision, never posterior/routing/recovered features."""
@@ -73,14 +78,14 @@ class VITACommunication(nn.Module):
                 context, received, received_mask, received_mask,
                 recv_features=received, valid_mask=received_mask, return_debug=True)
             comm = self.comm_dropout(comm * (received_mask.sum(1) > 1e-6).to(comm.dtype))
-            return comm, dict(posterior=utility[11], edge_prob=utility[3].sigmoid(),
+            return comm, dict(posterior=utility[11], edge_prob=self._edge_attack_probability(utility[3]),
                               soft_gate=received_mask, attention=attention["edge_attention_weight"],
                               contribution=attention["edge_attention_weight"] * received_mask,
                               recovery_alpha=torch.zeros_like(received_mask), received=received), None
         utility = self._compute_utility(context, received, uncertainty, prior, received_mask)
         (trust_logits, node_logits, pre_logits, edge_logits, utility_logits, _, node_keep, _, _,
          consistency, _, posterior, _, _, _) = utility
-        edge_prob = edge_logits.sigmoid()
+        edge_prob = self._edge_attack_probability(edge_logits)
         supervised = labels is not None
         if supervised:
             loss_valid = torch.ones_like(sender_mask[:, :1]) if loss_valid is None else loss_valid
@@ -132,11 +137,14 @@ class VITACommunication(nn.Module):
             return torch.cat([row[key] for row in rows], dim=0)
         mask = cat("mask")
         labels = {key: torch.cat([row["labels"][key] for row in rows], 0) for key in ("node", "edge")}
-        trust = self._trust_loss(cat("trust_logits"), cat("node_logits"), cat("preliminary_edge_logits"),
+        edge_active = self.cfg.enable_edge_trust
+        trust = self._trust_loss(cat("trust_logits"), cat("node_logits"),
+                                 cat("preliminary_edge_logits") if edge_active else None,
                                  cat("malicious_logits"), cat("utility_logits"), None, neighbor_mask=mask,
-                                 node_targets=labels["node"], edge_targets=labels["edge"],
+                                 node_targets=labels["node"], edge_targets=labels["edge"] if edge_active else None,
                                  node_supervision_mask=mask, edge_supervision_mask=mask)
-        brier = ((cat("posterior") - labels["node"]).square() * mask).sum() / mask.sum().clamp_min(1)
+        brier = (mask.new_zeros(()) if self.temporal_sender_reputation.mode == "off" else
+                 ((cat("posterior") - labels["node"]).square() * mask).sum() / mask.sum().clamp_min(1))
         recovery = sum(row["recovery_sum"] for row in rows) / sum(row["safe_count"] for row in rows).clamp_min(1)
         gate = sum(row["gate_sum"] for row in rows) / sum(row["gate_count"] for row in rows).clamp_min(1)
         return (trust.squeeze() + self.cfg.reputation_brier_weight * brier + recovery

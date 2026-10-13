@@ -28,9 +28,10 @@ def merge(base, override):
 def load_config(method, map_name, overrides=None):
     if method not in {"vita_qmix", "qmix", "qmix_att"}:
         raise ValueError(method)
-    if map_name not in {"MMM2", "1o_2r_vs_4r"}:
+    if map_name not in {"MMM2", "1o_2r_vs_4r", "6h_vs_8z"}:
         raise ValueError(map_name)
-    recipe = "qmix_att" if method == "qmix_att" else "qmix"
+    backbone = (overrides or {}).get("comm_backbone", "legacy")
+    recipe = "qmix_att" if method == "qmix_att" or backbone == "native_qmix_att" else "qmix"
     config = {}
     for path in (UPSTREAM / "src/config/default.yaml",
                  UPSTREAM / "src/config/envs/sc2.yaml",
@@ -42,15 +43,37 @@ def load_config(method, map_name, overrides=None):
                   eval_scenario="seen_random_joint", eval_epsilon=0.8,
                   eval_scale=1.0, pgd_steps=5, pgd_step_size=0.5,
                   topology="local", comm_sight_range=9.0, max_neighbors=5,
-                  activation_checkpoint=True,
+                  comm_schedule="immediate", comm_input="augmented", comm_fusion="concat",
+                  comm_backbone="legacy",
+                  activation_checkpoint=True, clean_transport_shortcut=True,
+                  cache_transport_directions=True, activation_checkpoint_stride=1,
                   save_model=True, evaluate=False, checkpoint_path="",
                   pymarl2_sha=PYMARL_SHA, vita_source_sha=VITA_SHA)
-    # Neither map has a separate official override in this pinned release.
+    # Map overlays also encode the pinned recipes' documented map-specific knobs.
     config["env_args"].update(map_name=map_name, game_version="4.10", difficulty="7")
     merge(config, yaml.safe_load((ROOT / f"configs/vita_qmix/{map_name}.yaml").read_text()))
     if method != "vita_qmix":
         config.update(attack_scenario="clean", eval_scenario="clean")
     merge(config, overrides or {})
+    # NQLearner treats the absent upstream attention-recipe flag as False.
+    config.setdefault("q_lambda", False)
+    for key, choices in (("comm_schedule", {"immediate", "reference"}),
+                         ("comm_input", {"augmented", "observation"}),
+                         ("comm_fusion", {"concat", "residual", "native_concat"}),
+                         ("comm_backbone", {"legacy", "native_qmix_att"})):
+        if config[key] not in choices:
+            raise ValueError(f"Unknown {key}: {config[key]}")
+    if config["comm_backbone"] == "native_qmix_att":
+        if method != "vita_qmix" or config["comm_input"] != "augmented" or config["comm_fusion"] != "native_concat":
+            raise ValueError("native_qmix_att requires vita_qmix, augmented input and native_concat")
+        if config["agent"] != "att_rnn" or config["att_heads"] < 1 or config["att_embed_dim"] < 1:
+            raise ValueError("Native attention requires the pinned att_rnn recipe")
+    elif config["comm_fusion"] == "native_concat":
+        raise ValueError("native_concat is only valid with the native_qmix_att backbone")
+    if (not isinstance(config["activation_checkpoint_stride"], int) or
+            isinstance(config["activation_checkpoint_stride"], bool) or
+            config["activation_checkpoint_stride"] < 1):
+        raise ValueError("activation_checkpoint_stride must be a positive integer")
     scenarios = {"clean", "mixed", "seen_random_joint", "gaussian_joint", "pgd_joint"}
     if config["attack_scenario"] not in {"clean", "mixed"} or config["eval_scenario"] not in scenarios:
         raise ValueError("Unknown training/evaluation attack scenario")
@@ -93,21 +116,26 @@ def vita_config(args, obs_dim, state_dim, n_actions):
 
 
 def schedule(args, t_env):
+    if t_env < 0:
+        raise ValueError("t_env must be non-negative")
     p = args.reference
     def steps(key):
         return p[key] * REFERENCE_STEPS_PER_UPDATE
     def coeff(elapsed, warmup):
         return 0.0 if elapsed <= 0 else (1.0 if warmup <= 0 else min(1.0, elapsed / warmup))
-    elapsed = t_env - steps("vita_comm_delay_updates")
-    one, two = steps("vita_comm_warmup_updates"), steps("vita_comm_full_warmup_updates")
-    if elapsed <= 0:
-        comm = 0.0
-    elif one > 0 and elapsed <= one:
-        comm = min(0.5, 0.5 * elapsed / one)
-    elif two <= 0:
-        comm = 1.0 if elapsed > one else 0.0
+    if args.comm_schedule == "immediate":
+        comm = 1.0
     else:
-        comm = min(1.0, 0.5 + 0.5 * min(max(elapsed - max(one, 0), 0), two) / two)
+        elapsed = t_env - steps("vita_comm_delay_updates")
+        one, two = steps("vita_comm_warmup_updates"), steps("vita_comm_full_warmup_updates")
+        if elapsed <= 0:
+            comm = 0.0
+        elif one > 0 and elapsed <= one:
+            comm = min(0.5, 0.5 * elapsed / one)
+        elif two <= 0:
+            comm = 1.0 if elapsed > one else 0.0
+        else:
+            comm = min(1.0, 0.5 + 0.5 * min(max(elapsed - max(one, 0), 0), two) / two)
     gate = coeff(t_env - steps("vita_trust_gate_delay_updates"), steps("vita_trust_gate_warmup_updates"))
     trust = p["vita_trust_lambda"] * coeff(t_env - steps("vita_trust_loss_delay_updates"),
                                          steps("vita_trust_loss_warmup_updates"))

@@ -5,11 +5,14 @@ import ast
 import dataclasses
 import importlib
 import json
+import random
+import signal
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 for entry in (ROOT / "external/on-policy", ROOT, ROOT / "src", ROOT / "external/pymarl2/src"):
@@ -24,16 +27,17 @@ from components.episode_buffer import EpisodeBatch, ReplayBuffer
 from controllers.n_controller import NMAC
 from modules.agents.n_rnn_agent import NRNNAgent
 from learners.nq_learner import NQLearner
+from utils.rl_utils import build_q_lambda_targets, build_td_lambda_targets
 from src.vita.agent import VITAAgent, VITAAgentConfig
 
 from vita_qmix.agent import VITAQAgent
 from vita_qmix.communication import VITACommunication
 from vita_qmix.config import UPSTREAM, load_config, schedule, vita_config
 from vita_qmix.controller import VITAMAC
-from vita_qmix.events import EventSampler, directions, gather_senders, graph, transport
+from vita_qmix.events import EventSampler, directions, gather_senders, graph, replay_transport_cache, transport
 from vita_qmix.learner import VITALearner, full_episode_targets
-from vita_qmix.main import evaluate, save_checkpoint
-from vita_qmix.runner import MetadataParallelRunner, scheme_for
+from vita_qmix.main import StopRequest, evaluate, evaluate_training, save_checkpoint
+from vita_qmix.runner import MetadataParallelRunner, scheme_for, worker_env_args
 
 
 def fixture(batch_size=2, time=5, n=3):
@@ -70,6 +74,24 @@ class Logger:
         self.values[args[0]] = float(args[1])
 
 
+def grouped_targets(rewards, terminated, mask, target_max, args, target_taken=None):
+    """Pre-optimization oracle using the pinned upstream function on each prefix."""
+    targets = torch.zeros_like(rewards)
+    lengths = mask.sum(1).long().squeeze(-1)
+    for length in lengths.unique().tolist():
+        if length <= 0:
+            continue
+        rows = lengths == length
+        values = (rewards[rows, :length], terminated[rows, :length], mask[rows, :length],
+                  target_max[rows, :length + 1])
+        if args.q_lambda:
+            result = build_q_lambda_targets(*values, target_taken[rows, :length + 1], args.gamma, args.td_lambda)
+        else:
+            result = build_td_lambda_targets(*values, args.n_agents, args.gamma, args.td_lambda)
+        targets[rows, :length] = result
+    return targets
+
+
 class BackboneTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -81,6 +103,7 @@ class BackboneTests(unittest.TestCase):
         for map_name in ("MMM2", "1o_2r_vs_4r"):
             a = load_config("vita_qmix", map_name)
             self.assertEqual((a.rnn_hidden_dim, a.batch_size_run, a.batch_size, a.td_lambda), (64, 8, 128, 0.6))
+            self.assertEqual(a.test_nepisode, 32)
             self.assertEqual(a.reference["vita_attack_adaptive_fraction"], 0)
         att = load_config("qmix_att", "1o_2r_vs_4r")
         self.assertEqual((att.agent, att.td_lambda, att.att_heads, att.att_embed_dim), ("att_rnn", 0.3, 4, 32))
@@ -90,11 +113,109 @@ class BackboneTests(unittest.TestCase):
     def test_schedule_matches_source_update_functions(self):
         from onpolicy.algorithms.r_vita.algorithm.rVITAPolicy import _comm_schedule_coeff, _schedule_coeff
         args, _, _ = fixture()
+        args.comm_schedule = "reference"
         for updates in (0, 1, 59, 60, 120, 180, 239, 240, 320, 360, 1000):
             s = schedule(args, updates * 3200)
             self.assertEqual(s["comm"], _comm_schedule_coeff(updates, 60, 120))
             self.assertEqual(s["gate"], _schedule_coeff(updates - 240, 120))
             self.assertAlmostEqual(s["trust"], .2 * _schedule_coeff(updates - 80, 80))
+
+    def test_immediate_communication_keeps_defense_warmup(self):
+        for map_name in ("MMM2", "1o_2r_vs_4r"):
+            args = load_config("vita_qmix", map_name)
+            legacy = copy.deepcopy(args)
+            legacy.comm_schedule = "reference"
+            self.assertEqual((args.comm_input, args.comm_fusion), ("augmented", "concat"))
+            for steps in (0, 1, 100000, 256000, 512000, 576000, 768000, 1152000, 2000000):
+                actual, old = schedule(args, steps), schedule(legacy, steps)
+                self.assertEqual(actual["comm"], 1)
+                self.assertEqual(actual["gate"], old["gate"])
+                self.assertEqual(actual["trust"], old["trust"])
+            with self.assertRaises(ValueError):
+                schedule(args, -1)
+
+    def test_communication_mode_overrides_are_validated(self):
+        for key in ("comm_input", "comm_fusion", "comm_schedule"):
+            with self.assertRaisesRegex(ValueError, key):
+                load_config("vita_qmix", "1o_2r_vs_4r", {key: "unknown"})
+
+    def test_augmented_message_input_uses_previous_action_and_sender_id(self):
+        args, batch, _ = fixture()
+        batch.update({"actions": torch.tensor([[[1], [2], [3]], [[3], [2], [1]]])},
+                     ts=0, mark_filled=False)
+        mac = VITAMAC(batch.scheme, {"agents": 3}, args)
+        mac.agent.eval()
+        mac.t_env = 0
+        first, second = mac._build_inputs(batch, 0), mac._build_inputs(batch, 1)
+        torch.testing.assert_close(first[..., 12:17], torch.zeros_like(first[..., 12:17]), rtol=0, atol=0)
+        torch.testing.assert_close(second[..., 12:17], batch["actions_onehot"][:, 0], rtol=0, atol=0)
+        expected_id = torch.eye(3).unsqueeze(0).expand(batch.batch_size, -1, -1)
+        torch.testing.assert_close(second[..., 17:], expected_id, rtol=0, atol=0)
+        before = second.clone()
+        batch.update({"actions": torch.full((2, 3, 1), 4, dtype=torch.long)}, ts=1, mark_filled=False)
+        torch.testing.assert_close(mac._build_inputs(batch, 1), before, rtol=0, atol=0)
+        mac.init_hidden(batch.batch_size)
+        with patch.object(mac.agent.communication, "encode", wraps=mac.agent.communication.encode) as encode:
+            mac.forward(batch, 0)
+            torch.testing.assert_close(encode.call_args.args[0], first, rtol=0, atol=0)
+        self.assertEqual(mac.agent.message_input_dim, 20)
+
+    def test_concat_fusion_zero_message_and_first_step_gradients(self):
+        args, batch, _ = fixture()
+        mac = VITAMAC(batch.scheme, {"agents": 3}, args)
+        mac.agent.eval()
+        mac.init_hidden(batch.batch_size)
+        inputs = mac._build_inputs(batch, 0)
+        local_q, hidden = mac.agent.q_core(inputs, mac.hidden_states)
+        context = mac.agent.context_projection(hidden).reshape(-1, 128)
+        empty = torch.zeros_like(context)
+        zero = mac.agent._fuse_q(local_q, hidden, context, empty, 1)
+        torch.testing.assert_close(local_q, zero, rtol=0, atol=0)
+        mac.t_env = 0
+        mac.init_hidden(batch.batch_size)
+        q = mac.forward(batch, 0)
+        q.square().sum().backward()
+        for module in (mac.agent.q_core.fc2, mac.agent.comm_projection,
+                       mac.agent.comm_q_head, mac.agent.communication.comm_encoder):
+            self.assertTrue(any(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters()))
+        self.assertTrue(all(not p.requires_grad for p in mac.agent.communication.residual.parameters()))
+        self.assertTrue(all(p.grad is None for p in mac.agent.communication.trust_predictor.parameters()))
+
+    def test_legacy_residual_mode_is_exact(self):
+        args, batch, _ = fixture()
+        args.comm_input, args.comm_fusion, args.comm_schedule = "observation", "residual", "reference"
+        mac = VITAMAC(batch.scheme, {"agents": 3}, args)
+        mac.agent.eval()
+        mac.init_hidden(batch.batch_size)
+        inputs = mac._build_inputs(batch, 0)
+        local_q, hidden = mac.agent.q_core(inputs, mac.hidden_states)
+        context = mac.agent.context_projection(hidden).reshape(-1, 128)
+        comm = torch.randn_like(context)
+        fused = mac.agent.communication.residual(context, comm, strength=.71)
+        expected = mac.agent.q_core.fc2(hidden + mac.agent.comm_projection(fused - context).reshape_as(hidden))
+        actual = mac.agent._fuse_q(local_q, hidden, context, comm, .71)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        self.assertEqual(mac.agent.message_input_dim, 12)
+        self.assertFalse(hasattr(mac.agent, "comm_q_head"))
+
+    def test_checkpoint_architecture_guard_and_final_metadata(self):
+        args, batch, _ = fixture()
+        learner = VITALearner(VITAMAC(batch.scheme, {"agents": 3}, args), batch.scheme, Logger(), args)
+        with tempfile.TemporaryDirectory() as directory:
+            path = save_checkpoint(learner, SimpleNamespace(t_env=12345, args=args), Path(directory), 7, 56)
+            state = json.loads((path / "training_state.json").read_text())
+            self.assertEqual(state["communication_architecture"], learner.mac.agent.communication_architecture())
+            clone = VITALearner(VITAMAC(batch.scheme, {"agents": 3}, args), batch.scheme, Logger(), args)
+            clone.load_models(path)
+            changed = copy.deepcopy(args)
+            changed.comm_input = "observation"
+            other = VITALearner(VITAMAC(batch.scheme, {"agents": 3}, changed), batch.scheme, Logger(), changed)
+            with self.assertRaisesRegex(ValueError, "architecture mismatch"):
+                other.load_models(path)
+            state.pop("communication_architecture")
+            (path / "training_state.json").write_text(json.dumps(state))
+            with self.assertRaisesRegex(ValueError, "Legacy checkpoint"):
+                clone.load_models(path)
 
     def test_effective_configuration_matches_policy_source_mapping(self):
         args, _, _ = fixture()
@@ -280,6 +401,167 @@ class BackboneTests(unittest.TestCase):
         expected = data["edge_corrupt"].squeeze(-1) * .8
         torch.testing.assert_close(edge_ratio[delivered], expected[delivered], rtol=2e-5, atol=2e-6)
         self.assertEqual(float(received[~delivered].abs().sum()), 0)
+
+    def test_clean_transport_exact_output_labels_gradients_and_rng(self):
+        _, batch, _ = fixture()
+        data = {key: batch[key][:, 0].clone() for key in (
+            "neighbor_ids", "neighbor_mask", "edge_drop", "edge_corrupt", "alive", "direction_seed")}
+        data.update(profile_epsilon=torch.zeros_like(batch["profile_epsilon"]),
+                    episode_node_mask=torch.zeros_like(batch["episode_node_mask"]))
+        data["edge_drop"].zero_()
+        data["edge_corrupt"].zero_()
+        data["neighbor_mask"][0, 0] = 0
+        first = torch.randn(2, 3, 128, requires_grad=True)
+        second = first.detach().clone().requires_grad_(True)
+        original, mask, labels = transport(first, data)
+        rng = torch.get_rng_state().clone()
+        with patch("vita_qmix.events.directions", side_effect=AssertionError("Clean generated directions")):
+            clean, clean_mask, clean_labels = transport(second, data, "clean")
+        torch.testing.assert_close(original, clean, rtol=0, atol=0)
+        torch.testing.assert_close(mask, clean_mask, rtol=0, atol=0)
+        for key in labels:
+            torch.testing.assert_close(labels[key], clean_labels[key], rtol=0, atol=0)
+        original.square().sum().backward()
+        clean.square().sum().backward()
+        torch.testing.assert_close(first.grad, second.grad, rtol=0, atol=0)
+        torch.testing.assert_close(rng, torch.get_rng_state(), rtol=0, atol=0)
+
+    def test_batched_targets_match_grouped_pinned_recursion(self):
+        args, _, _ = fixture()
+        lengths = torch.tensor([0, 1, 2, 5, 7, 10, 11])
+        for dtype in (torch.float32, torch.float64):
+            mask = (torch.arange(11)[None, :, None] < lengths[:, None, None]).to(dtype)
+            rewards = torch.randn(7, 11, 1, dtype=dtype)
+            terminated = torch.zeros_like(rewards)
+            terminated[1, 0] = terminated[3, 4] = terminated[6, 10] = 1
+            terminated[2, 8] = 1  # Garbage outside the genuine prefix is ignored.
+            maximum, taken = torch.randn(7, 12, 1, dtype=dtype), torch.randn(7, 12, 1, dtype=dtype)
+            for args.q_lambda in (False, True):
+                for args.td_lambda in (0, .3, .6, 1):
+                    reference = grouped_targets(rewards, terminated, mask, maximum, args, taken)
+                    actual = full_episode_targets(rewards, terminated, mask, maximum, args, taken)
+                    torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+                    self.assertEqual(float(actual[~mask.bool()].abs().sum()), 0)
+
+    def test_clean_optimized_complete_updates_match_original(self):
+        for t_env in (100000, 1300000):
+            args, batch, _ = fixture(time=7)
+            args.attack_scenario = "clean"
+            args.clean_transport_shortcut = False
+            batch["profile_epsilon"].zero_()
+            batch["episode_node_mask"].zero_()
+            batch["edge_drop"].zero_()
+            batch["edge_corrupt"].zero_()
+            batch["filled"][0, 4:] = 0
+            batch["neighbor_mask"][0, 4:] = 0
+            batch["terminated"][1, 5] = 1
+            original_mac = VITAMAC(batch.scheme, {"agents": 3}, args)
+            optimized_mac = copy.deepcopy(original_mac)
+            optimized_mac.args.clean_transport_shortcut = True
+            original = VITALearner(original_mac, batch.scheme, Logger(), args)
+            optimized = VITALearner(optimized_mac, batch.scheme, Logger(), optimized_mac.args)
+            optimized.mixer.load_state_dict(original.mixer.state_dict())
+            optimized.target_mixer.load_state_dict(original.target_mixer.state_dict())
+            torch.manual_seed(123)
+            with patch("vita_qmix.learner.full_episode_targets", grouped_targets):
+                before = original.train(copy.deepcopy(batch), t_env, 201)
+            torch.manual_seed(123)
+            after = optimized.train(copy.deepcopy(batch), t_env, 201)
+            for key in ("loss", "loss_td", "loss_auxiliary", "grad_norm"):
+                self.assertAlmostEqual(before[key], after[key], places=5, msg=key)
+            for (name, p), (_, q) in zip(original.mac.agent.named_parameters(), optimized.mac.agent.named_parameters()):
+                torch.testing.assert_close(p, q, rtol=2e-5, atol=2e-6, msg=name)
+                self.assertEqual(p.grad is None, q.grad is None, name)
+                if p.grad is not None:
+                    torch.testing.assert_close(p.grad, q.grad, rtol=2e-5, atol=2e-6, msg=name)
+            for p, q in zip(original.mixer.parameters(), optimized.mixer.parameters()):
+                torch.testing.assert_close(p, q, rtol=2e-5, atol=2e-6)
+            torch.testing.assert_close(original.mac.reputation, optimized.mac.reputation, rtol=0, atol=0)
+
+    def test_transport_cache_exact_directions_outputs_labels_and_gradients(self):
+        for empty in (None, "epsilon", "mask"):
+            _, batch, _ = fixture(time=6)
+            if empty == "epsilon":
+                batch["profile_epsilon"].zero_()
+            if empty == "mask":
+                batch["episode_node_mask"].zero_()
+                batch["edge_corrupt"].zero_()
+            batch["alive"][0, 3:, 1] = 0
+            batch["neighbor_mask"][0, 4:] = 0
+            rng = torch.get_rng_state().clone()
+            cache = replay_transport_cache(batch, 128)
+            self.assertTrue(torch.equal(rng, torch.get_rng_state()))
+            for t in range(batch.max_seq_length):
+                data = {key: batch[key][:, t] for key in (
+                    "neighbor_ids", "neighbor_mask", "edge_drop", "edge_corrupt", "alive", "direction_seed")}
+                data.update(profile_epsilon=batch["profile_epsilon"], episode_node_mask=batch["episode_node_mask"])
+                nd, ed = directions(data["direction_seed"], 3, 2, 128, "cpu")
+                torch.testing.assert_close(nd, cache[t][0], rtol=0, atol=0)
+                torch.testing.assert_close(ed, cache[t][1], rtol=0, atol=0)
+                before = torch.randn(2, 3, 128, requires_grad=True)
+                after = before.detach().clone().requires_grad_(True)
+                original = transport(before, data)
+                with patch("vita_qmix.events.directions", side_effect=AssertionError("Cached step regenerated directions")):
+                    actual = transport(after, dict(data, transport_cache=cache[t]))
+                for old, new in zip(original[:2], actual[:2]):
+                    torch.testing.assert_close(old, new, rtol=0, atol=0)
+                for key in original[2]:
+                    torch.testing.assert_close(original[2][key], actual[2][key], rtol=0, atol=0)
+                original[0].sum().backward()
+                actual[0].sum().backward()
+                torch.testing.assert_close(before.grad, after.grad, rtol=0, atol=0)
+
+    def test_transport_cache_validates_public_epsilon(self):
+        _, batch, _ = fixture()
+        for value in (float("nan"), float("inf"), -.1, 2.1):
+            batch["profile_epsilon"][0] = value
+            with self.assertRaisesRegex(ValueError, "relative_epsilon"):
+                replay_transport_cache(batch, 128)
+        for value in (0, .8, 2):
+            batch["profile_epsilon"].fill_(value)
+            replay_transport_cache(batch, 128)
+        for value in (0, -1, 1.5, True):
+            with self.assertRaisesRegex(ValueError, "activation_checkpoint_stride"):
+                load_config("vita_qmix", "MMM2", {"activation_checkpoint_stride": value})
+
+    def test_cached_mixed_updates_match_original_for_all_checkpoint_strides(self):
+        args, batch, _ = fixture(time=7)
+        args.activation_checkpoint = True
+        args.cache_transport_directions = False
+        batch["filled"][0, 4:] = 0
+        batch["neighbor_mask"][0, 4:] = 0
+        baseline = VITALearner(VITAMAC(batch.scheme, {"agents": 3}, args), batch.scheme, Logger(), args)
+        initial = copy.deepcopy(baseline)
+        torch.manual_seed(234)
+        expected = baseline.train(copy.deepcopy(batch), 1300000, 201)
+        for stride in (1, 2, 3):
+            optimized = copy.deepcopy(initial)
+            optimized.args.cache_transport_directions = True
+            optimized.args.activation_checkpoint_stride = stride
+            torch.manual_seed(234)
+            actual = optimized.train(copy.deepcopy(batch), 1300000, 201)
+            for key in ("loss", "loss_td", "loss_auxiliary", "grad_norm"):
+                self.assertEqual(expected[key], actual[key], key)
+            for (name, p), (_, q) in zip(baseline.mac.agent.named_parameters(), optimized.mac.agent.named_parameters()):
+                torch.testing.assert_close(p, q, rtol=0, atol=0, msg=name)
+                self.assertEqual(p.grad is None, q.grad is None)
+                if p.grad is not None:
+                    torch.testing.assert_close(p.grad, q.grad, rtol=0, atol=0, msg=name)
+            for p, q in zip(baseline.mixer.parameters(), optimized.mixer.parameters()):
+                torch.testing.assert_close(p, q, rtol=0, atol=0)
+                torch.testing.assert_close(p.grad, q.grad, rtol=0, atol=0)
+            torch.testing.assert_close(baseline.mac.reputation, optimized.mac.reputation, rtol=0, atol=0)
+            self.assertIsNone(optimized.mac.transport_cache)
+            self.assertIsNone(optimized.target_mac.transport_cache)
+
+    def test_transport_cache_released_after_update_error(self):
+        args, batch, _ = fixture()
+        learner = VITALearner(VITAMAC(batch.scheme, {"agents": 3}, args), batch.scheme, Logger(), args)
+        with patch.object(learner, "_train", side_effect=RuntimeError("diagnostic")):
+            with self.assertRaisesRegex(RuntimeError, "diagnostic"):
+                learner.train(batch, 1300000, 0)
+        self.assertIsNone(learner.mac.transport_cache)
+        self.assertIsNone(learner.target_mac.transport_cache)
 
     def test_evaluation_mode_and_clean_metadata(self):
         args, _, _ = fixture()
@@ -483,6 +765,18 @@ class BackboneTests(unittest.TestCase):
                 torch.testing.assert_close(next(iter(torch.load(path / "target_agent.th", weights_only=True).values())),
                                            next(iter(learner.target_mac.agent.state_dict().values())), rtol=0, atol=0)
 
+    def test_stop_request_defers_saving_and_restores_handlers(self):
+        stop = StopRequest()
+        with patch("vita_qmix.main.signal.getsignal", return_value=signal.SIG_DFL), \
+                patch("vita_qmix.main.signal.signal") as register:
+            stop.install()
+            self.assertEqual(register.call_count, 2)
+            stop._request(signal.SIGTERM, None)
+            self.assertEqual(stop.signal_name, "SIGTERM")
+            stop.restore()
+            self.assertEqual(register.call_count, 4)
+            self.assertFalse(stop.previous)
+
     def test_training_rng_independent_of_evaluation(self):
         args, _, _ = fixture()
         runners = [MetadataParallelRunner.__new__(MetadataParallelRunner) for _ in range(2)]
@@ -494,6 +788,57 @@ class BackboneTests(unittest.TestCase):
         for _ in range(20):
             first.attack_seed(True)
         self.assertEqual(first.attack_seed(False), second.attack_seed(False))
+
+    def test_evaluation_worker_seeds_are_independent_and_leave_training_unchanged(self):
+        args, _, _ = fixture()
+        args.env_args["seed"] = 7
+        original = copy.deepcopy(args.env_args)
+        training = [worker_env_args(args, i) for i in range(8)]
+        evaluation = [worker_env_args(args, i, evaluation=True) for i in range(8)]
+        self.assertEqual(training, [original] * 8)
+        self.assertEqual([row["seed"] for row in evaluation], list(range(1000000007, 1000000015)))
+        self.assertEqual(args.env_args, original)
+        for row in evaluation:
+            self.assertEqual({k: v for k, v in row.items() if k != "seed"},
+                             {k: v for k, v in original.items() if k != "seed"})
+
+    def test_training_evaluation_restores_global_rng_streams(self):
+        args, _, _ = fixture()
+        mac = SimpleNamespace(agent=torch.nn.Linear(1, 1))
+        training = SimpleNamespace(mac=mac, t_env=333, args=args)
+        evaluation = SimpleNamespace(mac=mac, t_env=0, args=args, batch_size=8,
+                                     evaluation_environment=True, worker_seeds=list(range(8)))
+        def run(**kwargs):
+            np.random.rand(10)
+            random.random()
+            torch.rand(10)
+            return None, dict(valid_edges=10, node_edges=0, drop_edges=0, corrupt_edges=0,
+                              action_flips=0, agents=0, q_softmax_kl_sum=0, wins=[0] * 8,
+                              elapsed=1, trajectory_hashes=[str(i) for i in range(8)])
+        evaluation.run = run
+        numpy_state, python_state = np.random.get_state(), random.getstate()
+        torch_state = torch.get_rng_state().clone()
+        report = evaluate_training(training, evaluation, 32, "clean", SimpleNamespace(write=lambda row: None))
+        after_numpy = np.random.get_state()
+        self.assertEqual(numpy_state[0], after_numpy[0])
+        np.testing.assert_array_equal(numpy_state[1], after_numpy[1])
+        self.assertEqual(numpy_state[2:], after_numpy[2:])
+        self.assertEqual(python_state, random.getstate())
+        torch.testing.assert_close(torch_state, torch.get_rng_state(), rtol=0, atol=0)
+        self.assertEqual((evaluation.t_env, training.t_env, report["t_env"]), (333, 333, 333))
+        self.assertTrue(report["isolated_evaluation_environment"])
+        self.assertEqual(report["worker_environment_seeds"], list(range(8)))
+        self.assertEqual((len(report["trajectory_hashes"]), report["unique_trajectories"]), (32, 8))
+
+    def test_training_evaluation_rejects_shared_environment_and_wrong_controller(self):
+        args, _, _ = fixture()
+        training = SimpleNamespace(mac=object(), t_env=1, args=args, evaluation_environment=False)
+        logger = SimpleNamespace(write=lambda row: None)
+        with self.assertRaisesRegex(ValueError, "separate"):
+            evaluate_training(training, training, 32, "clean", logger)
+        evaluation = SimpleNamespace(mac=object(), evaluation_environment=True)
+        with self.assertRaisesRegex(ValueError, "current online controller"):
+            evaluate_training(training, evaluation, 32, "clean", logger)
 
     def test_reputation_updates_match_source_runner_including_drops(self):
         from onpolicy.runner.shared.smac_runner import SMACRunner

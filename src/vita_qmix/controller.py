@@ -6,13 +6,15 @@ from torch.utils.checkpoint import checkpoint
 from controllers.n_controller import NMAC
 
 from .agent import VITAQAgent
+from .native_attention import NativeAttentionVITAQAgent
 from .config import schedule, vita_config
 from .events import directions
 
 
 class VITAMAC(NMAC):
     def _build_agents(self, input_shape):
-        self.agent = VITAQAgent(input_shape, self.args, vita_config(
+        agent_class = (NativeAttentionVITAQAgent if self.args.comm_backbone == "native_qmix_att" else VITAQAgent)
+        self.agent = agent_class(input_shape, self.args, vita_config(
             self.args, self.args.obs_shape, self.args.state_shape, self.args.n_actions))
 
     def __init__(self, scheme, groups, args):
@@ -24,6 +26,7 @@ class VITAMAC(NMAC):
         self.auxiliary = []
         self.last_debug = None
         self.last_pgd = None
+        self.transport_cache = None
 
     def init_hidden(self, batch_size):
         super().init_hidden(batch_size)
@@ -45,6 +48,8 @@ class VITAMAC(NMAC):
             "neighbor_ids", "neighbor_mask", "edge_drop", "edge_corrupt", "direction_seed", "alive")}
         data.update(profile_epsilon=batch["profile_epsilon"], episode_node_mask=batch["episode_node_mask"],
                     valid=batch["filled"][:, t].float())
+        if self.transport_cache is not None:
+            data["transport_cache"] = self.transport_cache[t]
         reset = batch["reset"][:, t].bool().reshape(-1, 1, 1, 1)
         self.reputation = torch.where(reset, torch.full_like(self.reputation, self.agent.cfg.reputation_initial_attack_prob),
                                       self.reputation).detach()
@@ -56,7 +61,7 @@ class VITAMAC(NMAC):
 
     def _pgd(self, inputs, hidden, obs, data, prior, schedules):
         b, n, k = data["neighbor_ids"].shape
-        original = directions(data["direction_seed"], n, k, self.agent.cfg.hidden_dim, inputs.device)
+        original = directions(data["direction_seed"], n, k, self.agent.message_dim, inputs.device)
         clean_data = dict(data, profile_epsilon=torch.zeros_like(data["profile_epsilon"]),
                           edge_drop=torch.zeros_like(data["edge_drop"]))
         with torch.no_grad():
@@ -110,7 +115,9 @@ class VITAMAC(NMAC):
         if supervise:
             transition = ep_batch["filled"][:, t + 1].float()
             data = dict(data, loss_valid=data["valid"] * transition)
-        call = checkpoint if self.learning and self.args.activation_checkpoint else lambda fn, *a, **kw: fn(*a)
+        checkpoint_step = (self.learning and self.args.activation_checkpoint and
+                           t % self.args.activation_checkpoint_stride == 0)
+        call = checkpoint if checkpoint_step else lambda fn, *a, **kw: fn(*a)
         q, hh, debug, aux = call(self.agent, inputs, self.hidden_states, obs, data, prior, schedules,
                                 supervise, self.attack_kind, override, use_reentrant=False, preserve_rng_state=True)
         valid = ep_batch["filled"][:, t].bool().reshape(-1, 1, 1)

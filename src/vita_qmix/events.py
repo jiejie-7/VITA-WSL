@@ -5,6 +5,7 @@ import torch
 
 from src.robust_comm_attack.protocol import (
     EpisodeAttackMixConfig, apply_relative_norm_preserving_attack,
+    _relative_norm_preserving_rotation,
     sample_budgeted_mask, sample_disjoint_budgeted_masks, sample_episode_attack_profiles,
 )
 
@@ -70,6 +71,36 @@ def directions(seeds, n, k, dim, device):
     return torch.stack(node).to(device), torch.stack(edge).to(device)
 
 
+def replay_transport_cache(batch, dim):
+    """Cache only public event constants, shared by online/target and recomputation."""
+    seeds = batch["direction_seed"].detach().cpu().tolist()
+    epsilon = batch["profile_epsilon"].detach().cpu()
+    if not bool(torch.isfinite(epsilon).all()) or bool(((epsilon < 0) | (epsilon > 2)).any()):
+        raise ValueError("relative_epsilon must be in [0, 2]")
+    node_mask = batch["episode_node_mask"].detach().cpu()
+    alive = batch["alive"].detach().cpu()
+    corrupt = batch["edge_corrupt"].detach().cpu()
+    valid = batch["neighbor_mask"].detach().cpu()
+    b, time, n, k = batch["neighbor_ids"].shape
+    node = torch.empty(time, b, n, dim)
+    edge = torch.empty(time, b, n, k, dim)
+    generator = torch.Generator(device="cpu")
+    has_epsilon = bool((epsilon > 0).any())
+    controls = []
+    for t in range(time):
+        for row in range(b):
+            generator.manual_seed(int(seeds[row][t][0]))
+            torch.randn(n, dim, generator=generator, out=node[t, row])
+            generator.manual_seed(int(seeds[row][t][1]))
+            torch.randn(n, k, dim, generator=generator, out=edge[t, row])
+        clean_node = torch.nan_to_num(node_mask * alive[:, t], nan=0., posinf=1., neginf=0.).clamp(0, 1)
+        clean_edge = torch.nan_to_num(corrupt[:, t] * valid[:, t], nan=0., posinf=1., neginf=0.).clamp(0, 1)
+        controls.append((has_epsilon and bool((clean_node > 0).any()),
+                         has_epsilon and bool((clean_edge > 0).any())))
+    node, edge = node.to(batch.device), edge.to(batch.device)
+    return [(node[t], edge[t], *controls[t]) for t in range(time)]
+
+
 def gather_senders(values, ids):
     b, n, k = ids.shape
     return values[:, None].expand(b, n, n, values.shape[-1]).gather(
@@ -79,17 +110,36 @@ def gather_senders(values, ids):
 def transport(messages, data, kind="seen_random_joint", override=None):
     ids, valid = data["neighbor_ids"], data["neighbor_mask"]
     b, n, k = ids.shape
+    if kind == "clean":
+        # This public scenario has no injected events; do not generate unused directions.
+        prelink = gather_senders(messages, ids)
+        labels = {"node": torch.zeros_like(valid), "edge": torch.zeros_like(valid),
+                  "drop": torch.zeros_like(valid), "clean": prelink}
+        return prelink * valid, valid, labels
     epsilon = data["profile_epsilon"].reshape(b, 1, 1)
-    nd, ed = directions(data["direction_seed"], n, k, messages.shape[-1], messages.device) if override is None else override
+    cached = data.get("transport_cache") if override is None else None
+    if override is not None:
+        nd, ed = override
+    elif cached is not None:
+        nd, ed = cached[:2]
+    else:
+        nd, ed = directions(data["direction_seed"], n, k, messages.shape[-1], messages.device)
     node_mask = data["episode_node_mask"] * data["alive"]
-    def perturb(message, mask, direction, ratio):
+    def perturb(message, mask, direction, ratio, has_attack=None):
         if kind == "gaussian_joint":
             unit = direction / direction.norm(dim=-1, keepdim=True).clamp_min(1e-6)
             return message + ratio * message.norm(dim=-1, keepdim=True) * unit * mask
+        if cached is not None:
+            if not has_attack:
+                return message
+            clean_mask = torch.nan_to_num(mask.float(), nan=0., posinf=1., neginf=0.).clamp(0, 1)
+            ratio = torch.as_tensor(ratio, device=message.device, dtype=message.dtype)
+            return _relative_norm_preserving_rotation(message, clean_mask, direction, ratio)[0]
         return apply_relative_norm_preserving_attack(message, mask, direction, ratio)[0]
-    attacked_sender = perturb(messages, node_mask, nd, epsilon)
+    attacked_sender = perturb(messages, node_mask, nd, epsilon, None if cached is None else cached[2])
     prelink = gather_senders(attacked_sender, ids)
-    received = perturb(prelink, data["edge_corrupt"] * valid, ed, epsilon[:, :, None])
+    received = perturb(prelink, data["edge_corrupt"] * valid, ed, epsilon[:, :, None],
+                       None if cached is None else cached[3])
     received_mask = valid * (1 - data["edge_drop"])
     received = received * received_mask
     labels = {"node": gather_senders(node_mask, ids) * valid,

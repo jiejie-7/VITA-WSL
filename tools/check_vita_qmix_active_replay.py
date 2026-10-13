@@ -27,13 +27,18 @@ from vita_qmix.main import Logger, provenance
 from vita_qmix.runner import MetadataParallelRunner, scheme_for
 
 
-def check_map(map_name, training_root, output):
-    training = training_root / f"{map_name}_vita_qmix_mixed_100000"
+def check_map(map_name, training_root, output, training_run=None, config_overrides=None):
+    training = training_run or training_root / f"{map_name}_vita_qmix_mixed_100000"
     checkpoint = Path((training / "FINAL_CHECKPOINT").read_text().strip())
     checkpoint_state = json.loads((checkpoint / "training_state.json").read_text())
     destination = output / map_name
     destination.mkdir()
-    args = load_config("vita_qmix", map_name, dict(buffer_size=128, seed=902))
+    effective = json.loads((training / "effective_config.json").read_text())
+    if "communication_architecture" not in checkpoint_state:
+        effective.update(comm_input="observation", comm_fusion="residual", comm_schedule="reference")
+    effective.update(buffer_size=128, seed=902)
+    effective.update(config_overrides or {})
+    args = load_config("vita_qmix", map_name, effective)
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -77,7 +82,8 @@ def check_map(map_name, training_root, output):
         learning_seconds = time.perf_counter() - start
         families = ("q_core", "context_projection", "comm_projection", "communication.comm_encoder",
                     "communication.trust_predictor", "communication.message_recovery",
-                    "communication.receiver_threshold_router", "communication.vib_gat", "communication.residual")
+                    "communication.receiver_threshold_router", "communication.vib_gat")
+        families += ("comm_q_head" if args.comm_fusion == "concat" else "communication.residual",)
         changed = {family: any(not torch.equal(before[name], parameter.detach())
                               for name, parameter in mac.agent.named_parameters()
                               if name in before and name.startswith(family + ".")) for family in families}
@@ -89,6 +95,7 @@ def check_map(map_name, training_root, output):
         if any(parameter.requires_grad or parameter.grad is not None for parameter in targets):
             raise AssertionError("Target networks have optimisation gradients")
         report = dict(map=map_name, checkpoint=str(checkpoint), checkpoint_steps=checkpoint_state["t_env"],
+                      communication_architecture=mac.agent.communication_architecture(),
                       diagnostic_schedule_steps=1300000, genuine_episodes=args.batch_size,
                       sampled_environment_steps=runner.t_env - checkpoint_state["t_env"],
                       max_sequence_length=batch.max_seq_length,

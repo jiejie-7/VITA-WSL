@@ -1,0 +1,12 @@
+# Both pinned recipes document 500K exploration annealing for this map.
+# Native QMIX-att already uses TD-lambda 0.3; plain QMIX needs this override.
+env_args:
+  map_name: 6h_vs_8z
+  game_version: "4.10"
+  difficulty: "7"
+epsilon_anneal_time: 500000
+td_lambda: 0.3
+topology: local
+# All five living peers are in range on this SMAC map; dead/self edges stay masked.
+comm_sight_range: 999.0
+max_neighbors: 5

@@ -5,28 +5,29 @@ from pathlib import Path
 
 import torch
 from learners.nq_learner import NQLearner
-from utils.rl_utils import build_q_lambda_targets, build_td_lambda_targets
 
 from .config import schedule
+from .events import replay_transport_cache
 
 
 def full_episode_targets(rewards, terminated, mask, target_max, args, target_taken=None):
-    """Apply the unchanged upstream recursion to each genuine episode prefix."""
-    targets = target_max.new_zeros(rewards.shape)
+    """Batch the pinned upstream recursion, with each row's genuine bootstrap state."""
     lengths = mask.sum(1).long().squeeze(-1)
-    for length in lengths.unique().tolist():
-        if length <= 0:
-            continue
-        selected = lengths == length
-        r, term, valid = rewards[selected, :length], terminated[selected, :length], mask[selected, :length]
-        maximum = target_max[selected, :length + 1]
+    active = torch.arange(rewards.shape[1], device=mask.device)[None, :, None] < lengths[:, None, None]
+    indices = lengths[:, None, None].expand(-1, 1, target_max.shape[-1])
+    bootstrap = target_max.gather(1, indices) * (1 - (terminated * active).sum(1, keepdim=True))
+    returns = torch.zeros_like(target_max).scatter(1, indices, bootstrap)
+    if args.q_lambda and target_taken is None:
+        raise ValueError("Q(lambda) requires target_taken")
+    for t in range(rewards.shape[1] - 1, -1, -1):
+        reward = rewards[:, t]
         if args.q_lambda:
-            value = build_q_lambda_targets(r, term, valid, maximum, target_taken[selected, :length + 1],
-                                           args.gamma, args.td_lambda)
-        else:
-            value = build_td_lambda_targets(r, term, valid, maximum, args.n_agents, args.gamma, args.td_lambda)
-        targets[selected, :length] = value
-    return targets
+            reward = reward + target_max[:, t] - target_taken[:, t]
+        updated = args.td_lambda * args.gamma * returns[:, t + 1] + mask[:, t] * (
+            reward + (1 - args.td_lambda) * args.gamma * target_max[:, t + 1] * (1 - terminated[:, t]))
+        # Keep the seeded bootstrap at t=length; padding must not overwrite it.
+        returns[:, t] = torch.where(active[:, t], updated, returns[:, t])
+    return returns[:, :-1] * active
 
 
 class VITALearner(NQLearner):
@@ -49,6 +50,17 @@ class VITALearner(NQLearner):
         self._freeze_targets()
 
     def train(self, batch, t_env, episode_num, per_weight=None):
+        coefficients = schedule(self.args, t_env)
+        if (self.args.cache_transport_directions and self.args.communication and coefficients["comm"] > 0 and
+                not (self.args.attack_scenario == "clean" and self.args.clean_transport_shortcut)):
+            cache = replay_transport_cache(batch, self.mac.agent.message_dim)
+            self.mac.transport_cache = self.target_mac.transport_cache = cache
+        try:
+            return self._train(batch, t_env, episode_num, per_weight)
+        finally:
+            self.mac.transport_cache = self.target_mac.transport_cache = None
+
+    def _train(self, batch, t_env, episode_num, per_weight=None):
         self.t_env = int(t_env)
         rewards, actions = batch["reward"][:, :-1], batch["actions"][:, :-1]
         terminated = batch["terminated"][:, :-1].float()
@@ -59,14 +71,16 @@ class VITALearner(NQLearner):
         self.mac.agent.train()
         self.mac.t_env, self.mac.supervise = t_env, coefficients["trust"] > 0
         self.mac.learning = True
-        self.mac.attack_kind = "seen_random_joint"
+        attack_kind = ("clean" if self.args.attack_scenario == "clean" and
+                       self.args.clean_transport_shortcut else "seen_random_joint")
+        self.mac.attack_kind = attack_kind
         self.mac.init_hidden(batch.batch_size)
         live = torch.stack([self.mac.forward(batch, t) for t in range(batch.max_seq_length)], 1)
         chosen = live[:, :-1].gather(3, actions).squeeze(3)
         with torch.no_grad():
             self.target_mac.agent.eval()
             self.target_mac.t_env, self.target_mac.supervise = t_env, False
-            self.target_mac.attack_kind = "seen_random_joint"
+            self.target_mac.attack_kind = attack_kind
             self.target_mac.init_hidden(batch.batch_size)
             target = torch.stack([self.target_mac.forward(batch, t) for t in range(batch.max_seq_length)], 1)
             maxima = live.detach().masked_fill(avail == 0, -9999999).argmax(3, keepdim=True)
@@ -106,17 +120,25 @@ class VITALearner(NQLearner):
         torch.save(self.target_mixer.state_dict(), path / "target_mixer.th")
         state = dict(t_env=self.t_env, updates=self.updates,
                      last_target_update_episode=self.last_target_update_episode,
+                     communication_architecture=self.mac.agent.communication_architecture(),
                      schedules=schedule(self.args, self.t_env), strict_resume=False)
         (path / "training_state.json").write_text(json.dumps(state, indent=2))
 
     def load_models(self, path):
         path = Path(path)
+        state = json.loads((path / "training_state.json").read_text())
+        saved = state.get("communication_architecture")
+        current = self.mac.agent.communication_architecture()
+        if saved is None:
+            if current["message_input"] != "observation" or current["fusion"] != "residual":
+                raise ValueError("Legacy checkpoint requires explicit comm_input=observation and comm_fusion=residual")
+        elif saved != current:
+            raise ValueError(f"Checkpoint communication architecture mismatch: saved={saved}, current={current}")
         self.mac.agent.load_state_dict(torch.load(path / "agent.th", map_location=self.device, weights_only=True))
         self.mixer.load_state_dict(torch.load(path / "mixer.th", map_location=self.device, weights_only=True))
         self.target_mac.agent.load_state_dict(torch.load(path / "target_agent.th", map_location=self.device, weights_only=True))
         self.target_mixer.load_state_dict(torch.load(path / "target_mixer.th", map_location=self.device, weights_only=True))
         self.optimiser.load_state_dict(torch.load(path / "opt.th", map_location=self.device, weights_only=False))
-        state = json.loads((path / "training_state.json").read_text())
         self.t_env, self.updates = state["t_env"], state["updates"]
         self.last_target_update_episode = state["last_target_update_episode"]
         self.mac.t_env = self.target_mac.t_env = self.t_env

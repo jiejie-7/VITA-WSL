@@ -77,3 +77,5 @@ StarCraftII/
 /qmix-runs/
 *.th
 !/docs/VITA_QMIX_IMPLEMENTATION.md
+!/docs/VITA_QMIX_SPEED_VALIDATION.md
+!/docs/VITA_QMIX_COMM_FUSION.md

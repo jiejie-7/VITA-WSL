@@ -1,7 +1,9 @@
 # VITA-QMIX 骨干迁移与验证报告
 
 日期：2026-10-01。只依据 WSL 源码、实跑参数和本次日志；没有读取 Mac VITA 副本。
-本次是骨干迁移，不是重新设计方法，也不是正式性能实验。
+本报告记录骨干迁移验收，不是重新设计方法，也不作为正式性能结果。
+后续 Clean 等价提速、32 局评估与受控停止保存的验证见
+[VITA_QMIX_SPEED_VALIDATION.md](VITA_QMIX_SPEED_VALIDATION.md)；下面的旧 smoke 数值保留其历史语义。
 
 ## 1. 工作区、源码与环境
 
@@ -107,7 +109,7 @@ TemporalSenderReputation 的状态递推没有新增可训练参数。
 - 不存行为网络的 latent 或信誉后验。online/target 从完整 episode 初始状态各自生成消息、重放事件、递推信誉。
 - 丢包不提供观测证据；保留 Markov 预测的 prior。信誉表按稳定 ID 对齐，邻居换序不串状态；padding 不推进状态。
 - 当前不支持截断 replay；任意起点没有真实 reset 时直接拒绝，不能以零 prior 伪装 burn-in。
-- bootstrap 的下一状态及事件保留，time-limit 与真正 terminated 分开。TD(lambda) 调用原递推，但按真实 episode prefix 做 bootstrap，避免把 padding 当作 bootstrap 状态。
+- bootstrap 的下一状态及事件保留，time-limit 与真正 terminated 分开。TD(lambda) 使用固定官方公式并按真实 episode prefix 做 bootstrap，避免把 padding 当作 bootstrap 状态；后续提速改为等价的批量递推，见速度验证报告。
 - target 除 no_grad 外还显式 eval，关闭通信 dropout；其参数不进入 optimizer。采样也是 module eval，探索仍由官方 epsilon-greedy 完成。
 - 标签只进入训练辅助损失/评价。模型的信誉、恢复、路由与 Q 推断仅使用本地信息及收到的消息。标签变化不改变执行输出已测试。
 
@@ -152,7 +154,7 @@ QMIX-att 保持独立官方基线，没有将它的 attention 叠加到 VITA。
 
 ## 6. 验证证据
 
-22 项确定性回归覆盖配置映射、导入隔离、warmup、无通信 Q/梯度/一次完整 TD 更新等价、源通信固定权重回归、标签不泄漏、全局 state/非邻居不越权、节点/边作用范围与相对弦长、Gaussian L2 半径、replay 重放、ID/重置/丢包、online/target 信誉、死亡/空图/padding/time-limit、合法动作、辅助梯度、target 同步、activation checkpoint/dropout 等价、Q-PGD、checkpoint 保存、评估模式和训练/评估 RNG 隔离。零 gate 快捷路径另覆盖单边丢包、所有消息丢包、结构边缺失的输出和输入梯度等价。
+迁移验收时的 22 项确定性回归覆盖配置映射、导入隔离、warmup、无通信 Q/梯度/一次完整 TD 更新等价、源通信固定权重回归、标签不泄漏、全局 state/非邻居不越权、节点/边作用范围与相对弦长、Gaussian L2 半径、replay 重放、ID/重置/丢包、online/target 信誉、死亡/空图/padding/time-limit、合法动作、辅助梯度、target 同步、activation checkpoint/dropout 等价、Q-PGD、checkpoint 保存、评估模式和训练/评估 RNG 隔离。零 gate 快捷路径另覆盖单边丢包、所有消息丢包、结构边缺失的输出和输入梯度等价。后续提速后的测试总数为 26，新增项与实际集成检查见速度验证报告。
 无通信 TD 更新对照使用匹配权重与有效完整序列；变长 time-limit 的 padding 修正在单独测试中验证，不声称与原 padding 缺陷逐项等价。
 
 训练 smoke 均 p8、learner batch=128；仅为了 bounded smoke 把 replay 5000 改为 128、评估 32 改为 8 局、test_interval 改为该 smoke 预算。
@@ -220,5 +222,5 @@ VITA-QMIX Clean：显式传 `attack_scenario=clean, eval_scenario=clean`；攻�
 PGD 显式记录 pgd_steps、pgd_step_size、eval_epsilon、eval_scale；不会自动用 PGD 训练。
 选择正式 t_max、replay 容量和多 seed 预算前，应先审查本报告的吞吐和拓扑限制。
 
-本次没有启动 2M/10M、没有修改原实验分支、没有 push，等待用户决定正式训练。
+迁移验收阶段没有启动 2M/10M、没有修改原实验分支、没有 push。用户随后授权启动 Clean 10M，并要求停止旧运行进行等价提速；该阶段配置、证据和新结果目录见速度验证报告，不将早期 smoke 当作正式结果。
 完成全部检查后的本地提交由 Git 记录；测试时 provenance 的 HEAD 仍是源基线 SHA，实际新代码版本同时由 implementation_hashes 标识。

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import multiprocessing as mp
 import time
 import traceback
@@ -71,17 +72,29 @@ def scheme_for(info, args):
     return scheme, {"agents": n}, {"actions": ("actions_onehot", [OneHot(out_dim=a)])}
 
 
+def worker_env_args(args, index, evaluation=False):
+    result = dict(args.env_args)
+    if evaluation:
+        result["seed"] = (int(result.get("seed", args.seed)) + 1000000000 + index) % (2**32 - 1)
+    return result
+
+
 class MetadataParallelRunner:
     """Full episodes, one official collection batch; only raw data and events enter replay."""
 
-    def __init__(self, args):
+    def __init__(self, args, evaluation=False):
         self.args, self.batch_size, self.t_env = args, args.batch_size_run, 0
+        self.evaluation_environment = evaluation
+        self.worker_seeds = []
         context = mp.get_context("fork")
         self.connections, self.processes = [], []
         self.train_runs, self.eval_runs = 0, 0
-        for _ in range(self.batch_size):
+        self._environments_started = False
+        for index in range(self.batch_size):
             parent, child = context.Pipe()
-            process = context.Process(target=_worker, args=(child, dict(args.env_args)), daemon=True)
+            env_args = worker_env_args(args, index, evaluation)
+            self.worker_seeds.append(env_args.get("seed", args.seed))
+            process = context.Process(target=_worker, args=(child, env_args), daemon=True)
             process.start()
             child.close()
             self.connections.append(parent)
@@ -99,6 +112,19 @@ class MetadataParallelRunner:
 
     def setup(self, scheme, groups, preprocess, mac):
         self.scheme, self.groups, self.preprocess, self.mac = scheme, groups, preprocess, mac
+
+    def _reset_workers(self):
+        if not self._environments_started:
+            # Bind each SC2 instance's ports before the next instance starts.
+            states = {}
+            for index, connection in enumerate(self.connections):
+                connection.send(("reset", None))
+                states[index] = self.receive(index)
+            self._environments_started = True
+            return states
+        for connection in self.connections:
+            connection.send(("reset", None))
+        return {i: self.receive(i) for i in range(self.batch_size)}
 
     def attack_seed(self, test_mode):
         count = self.eval_runs if test_mode else self.train_runs
@@ -129,10 +155,11 @@ class MetadataParallelRunner:
                 **{key: value[rows] for key, value in events.items()}}
 
     def run(self, test_mode=False, scenario=None):
+        if self.evaluation_environment and not test_mode:
+            raise ValueError("Evaluation environments cannot collect training episodes")
         start = time.perf_counter()
-        for connection in self.connections:
-            connection.send(("reset", None))
-        states = {i: self.receive(i) for i in range(self.batch_size)}
+        states = self._reset_workers()
+        traces = {i: hashlib.sha256(row["obs"].tobytes()) for i, row in states.items()} if test_mode else {}
         scenario = scenario or (self.args.eval_scenario if test_mode else self.args.attack_scenario)
         sampler = EventSampler(self.args, self.batch_size, self.attack_seed(test_mode), scenario)
         batch = EpisodeBatch(self.scheme, self.groups, self.batch_size, self.info["episode_limit"] + 1,
@@ -147,7 +174,8 @@ class MetadataParallelRunner:
                                 valid_edges=float(initial_graph.sum()), positions_ready=states[0]["positions_ready"])
         self.mac.init_hidden(self.batch_size)
         if hasattr(self.mac, "attack_kind"):
-            self.mac.attack_kind = "seen_random_joint" if scenario in {"mixed", "clean"} else scenario
+            self.mac.attack_kind = ("seen_random_joint" if scenario == "mixed" or
+                                    (scenario == "clean" and not self.args.clean_transport_shortcut) else scenario)
             self.mac.supervise = False
         active = list(range(self.batch_size))
         returns, lengths, wins = np.zeros(self.batch_size), np.zeros(self.batch_size), np.zeros(self.batch_size)
@@ -175,8 +203,11 @@ class MetadataParallelRunner:
             for row, index in enumerate(active):
                 self.connections[index].send(("step", action_list[row].tolist()))
             next_states, rewards, terminated, remaining = {}, [], [], []
-            for index in active:
+            for row_index, index in enumerate(active):
                 row = self.receive(index)
+                if test_mode:
+                    traces[index].update(action_list[row_index].tobytes())
+                    traces[index].update(row["obs"].tobytes())
                 next_states[index] = row
                 returns[index] += row["reward"]
                 lengths[index] += 1
@@ -202,6 +233,8 @@ class MetadataParallelRunner:
                       clean_episodes=int((sampler.scale == 0).sum()), episodes=self.batch_size,
                       epsilon_min=float(sampler.epsilon.min()), epsilon_max=float(sampler.epsilon.max()), **counters)
         result["initial_metadata"] = initial_metadata
+        if test_mode:
+            result["trajectory_hashes"] = [traces[i].hexdigest() for i in range(self.batch_size)]
         return batch, result
 
     def close_env(self):

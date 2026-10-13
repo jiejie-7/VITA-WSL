@@ -361,6 +361,11 @@ def apply_relative_norm_preserving_attack(
     if not bool((ratio > 0.0).any()) or not bool((clean_mask > 0.0).any()):
         return messages, torch.zeros_like(messages)
 
+    return _relative_norm_preserving_rotation(messages, clean_mask, direction, ratio)
+
+
+def _relative_norm_preserving_rotation(messages, clean_mask, direction, ratio):
+    """Tensor-only core; callers must validate epsilon and handle empty attacks."""
     norm = messages.norm(p=2, dim=-1, keepdim=True)
     effective_mask = clean_mask * (norm > 1e-6).to(clean_mask.dtype)
     unit_message = messages / norm.clamp_min(1e-6)

@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import random
+import signal
 import subprocess
 import sys
 import time
@@ -22,6 +23,27 @@ from .config import ROOT, UPSTREAM, load_config, schedule, source_hashes, verify
 from .controller import VITAMAC
 from .learner import VITALearner
 from .runner import MetadataParallelRunner, scheme_for
+
+
+class StopRequest:
+    """Save only at a complete collection/update boundary, never in a signal handler."""
+
+    def __init__(self):
+        self.signal_name = None
+        self.previous = {}
+
+    def _request(self, signum, frame):
+        self.signal_name = signal.Signals(signum).name
+
+    def install(self):
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            self.previous[signum] = signal.getsignal(signum)
+            signal.signal(signum, self._request)
+
+    def restore(self):
+        for signum, handler in self.previous.items():
+            signal.signal(signum, handler)
+        self.previous.clear()
 
 
 class Logger:
@@ -65,8 +87,30 @@ def evaluate(runner, episodes, scenario, logger):
                                       scale_range=[.5, 1.5], epsilon_range=[.4, .8]) if scenario == "mixed"
                                 else dict(mode="fixed", epsilon=0 if scenario == "clean" else runner.args.eval_epsilon,
                                           scale=0 if scenario == "clean" else runner.args.eval_scale))
+    trajectories = [value for row in rows for value in row.get("trajectory_hashes", [])]
+    report["worker_environment_seeds"] = list(getattr(runner, "worker_seeds", []))
+    report["isolated_evaluation_environment"] = bool(getattr(runner, "evaluation_environment", False))
+    report["trajectory_hashes"] = trajectories
+    report["unique_trajectories"] = len(set(trajectories)) if trajectories else None
     logger.write(report)
     return report
+
+
+def evaluate_training(runner, evaluation_runner, episodes, scenario, logger):
+    if runner is evaluation_runner or not evaluation_runner.evaluation_environment:
+        raise ValueError("Training evaluation requires separate evaluation environments")
+    if runner.mac is not evaluation_runner.mac:
+        raise ValueError("Evaluation must use the current online controller")
+    evaluation_runner.t_env = runner.t_env
+    numpy_state, python_state = np.random.get_state(), random.getstate()
+    devices = [torch.cuda.current_device()] if runner.args.use_cuda else []
+    try:
+        # Evaluation must not consume the learner/replay/exploration RNG streams.
+        with torch.random.fork_rng(devices=devices):
+            return evaluate(evaluation_runner, episodes, scenario, logger)
+    finally:
+        np.random.set_state(numpy_state)
+        random.setstate(python_state)
 
 
 def save_checkpoint(learner, runner, output, updates, episode):
@@ -81,6 +125,8 @@ def save_checkpoint(learner, runner, output, updates, episode):
                  last_target_update_episode=learner.last_target_update_episode,
                  schedules=schedule(runner.args, runner.t_env), strict_resume=False,
                  reason="Replay/environment/process RNG states are not restored")
+    if isinstance(learner, VITALearner):
+        state["communication_architecture"] = learner.mac.agent.communication_architecture()
     (path / "training_state.json").write_text(json.dumps(state, indent=2))
     (output / "FINAL_CHECKPOINT").write_text(str(path) + "\n")
     return path
@@ -89,7 +135,10 @@ def save_checkpoint(learner, runner, output, updates, episode):
 def provenance(args):
     import smac
     import envs.starcraft as environment
-    import modules.agents.n_rnn_agent as q_agent
+    if args.agent == "att_rnn":
+        import modules.agents.atten_rnn_agent as q_agent
+    else:
+        import modules.agents.n_rnn_agent as q_agent
     import learners.nq_learner as learner
     import components.episode_buffer as replay
     paths = {"smac": smac.__file__, "sc2_environment": environment.__file__,
@@ -105,7 +154,9 @@ def provenance(args):
                 cuda=torch.version.cuda, import_paths=paths, sc2_path=os.environ["SC2PATH"],
                 package_versions=packages, implementation_hashes=implementation,
                 actual_controller="vita_qmix.controller.VITAMAC" if args.method == "vita_qmix" else "controllers.n_controller.NMAC",
-                actual_agent="vita_qmix.agent.VITAQAgent" if args.method == "vita_qmix" else args.agent,
+                actual_agent=(("vita_qmix.native_attention.NativeAttentionVITAQAgent"
+                               if args.comm_backbone == "native_qmix_att" else "vita_qmix.agent.VITAQAgent")
+                              if args.method == "vita_qmix" else args.agent),
                 actual_learner="vita_qmix.learner.VITALearner" if args.method == "vita_qmix" else "learners.nq_learner.NQLearner",
                 sc2_version=args.env_args["game_version"],
                 source_sha=subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip(),
@@ -115,7 +166,7 @@ def provenance(args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--method", choices=("vita_qmix", "qmix", "qmix_att"), default="vita_qmix")
-    parser.add_argument("--map", choices=("MMM2", "1o_2r_vs_4r"), required=True)
+    parser.add_argument("--map", choices=("MMM2", "1o_2r_vs_4r", "6h_vs_8z"), required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--overrides", default="{}", help="JSON overrides, persisted verbatim in effective_config.json")
     options = parser.parse_args()
@@ -134,14 +185,22 @@ def main():
         raise FileExistsError(f"Refusing to overwrite result directory {output}")
     output.mkdir(parents=True, exist_ok=True)
     logger = Logger(output)
-    runner = None
+    runner, evaluation_runner, stop = None, None, None
     try:
-        runner = MetadataParallelRunner(args)
+        runner = MetadataParallelRunner(args, evaluation=args.evaluate)
+        if not args.evaluate:
+            evaluation_runner = MetadataParallelRunner(args, evaluation=True)
+            if evaluation_runner.info != runner.info:
+                raise ValueError("Training and evaluation environment specifications differ")
         info = runner.info
         args.n_agents, args.n_actions = info["n_agents"], info["n_actions"]
         args.state_shape, args.obs_shape = info["state_shape"], info["obs_shape"]
         args.max_neighbors = min(args.max_neighbors, args.n_agents - 1)
-        config = vars(args)
+        config = dict(vars(args))
+        config["environment_info"] = info
+        config["environment_worker_seeds"] = dict(
+            training=[] if args.evaluate else runner.worker_seeds,
+            evaluation=(evaluation_runner or runner).worker_seeds)
         (output / "effective_config.json").write_text(json.dumps(config, indent=2))
         (output / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=True))
         (output / "provenance.json").write_text(json.dumps(provenance(args), indent=2))
@@ -152,7 +211,13 @@ def main():
             buffer = ReplayBuffer(scheme, groups, args.buffer_size, info["episode_limit"] + 1,
                                   preprocess=preprocess, device="cpu" if args.buffer_cpu_only else args.device)
         mac = VITAMAC(buffer.scheme, groups, args) if args.method == "vita_qmix" else NMAC(buffer.scheme, groups, args)
+        if args.method == "vita_qmix":
+            config["communication_architecture"] = mac.agent.communication_architecture()
+            (output / "effective_config.json").write_text(json.dumps(config, indent=2))
+            (output / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=True))
         runner.setup(scheme, groups, preprocess, mac)
+        if evaluation_runner is not None:
+            evaluation_runner.setup(scheme, groups, preprocess, mac)
         learner = VITALearner(mac, buffer.scheme, logger, args) if args.method == "vita_qmix" else NQLearner(mac, buffer.scheme, logger, args)
         if args.use_cuda:
             learner.cuda()
@@ -174,8 +239,11 @@ def main():
                 raise ValueError("Training resume is not implemented: model loading alone is not strict resume")
             episode, updates = 0, 0
             last_eval, last_save = -args.test_interval - 1, 0
+            # Install after forking workers; their normal termination must remain intact.
+            stop = StopRequest()
+            stop.install()
             start = time.perf_counter()
-            while runner.t_env < args.t_max:
+            while runner.t_env < args.t_max and stop.signal_name is None:
                 mac.agent.eval()
                 with torch.no_grad():
                     batch, sample = runner.run()
@@ -204,15 +272,20 @@ def main():
                                   train_win_rate=sample["win_rate"], **{key: sample[key] for key in (
                                       "valid_edges", "node_edges", "drop_edges", "corrupt_edges", "clean_episodes",
                                       "epsilon_min", "epsilon_max")}, **{key: value for key, value in train_stats.items() if key != "t_env"}))
-                if runner.t_env - last_eval >= args.test_interval:
-                    evaluate(runner, args.test_nepisode, args.eval_scenario, logger)
+                if stop.signal_name is None and runner.t_env - last_eval >= args.test_interval:
+                    evaluate_training(runner, evaluation_runner, args.test_nepisode, args.eval_scenario, logger)
                     last_eval = runner.t_env
                 episode += args.batch_size_run
                 if args.save_model and (runner.t_env - last_save >= args.save_model_interval):
                     save_checkpoint(learner, runner, output, updates, episode)
                     last_save = runner.t_env
             path = save_checkpoint(learner, runner, output, updates, episode)
-            evaluate(runner, args.test_nepisode, args.eval_scenario, logger)
+            if stop.signal_name is not None:
+                logger.write(dict(type="stopped", t_env=runner.t_env, updates=updates,
+                                  checkpoint=str(path), signal=stop.signal_name))
+                (output / "STOPPED").write_text(f"{stop.signal_name}: checkpoint saved; not strict resume\n")
+                return
+            evaluate_training(runner, evaluation_runner, args.test_nepisode, args.eval_scenario, logger)
             logger.write(dict(type="complete", t_env=runner.t_env, updates=updates, checkpoint=str(path)))
         (output / "COMPLETE").write_text("success\n")
     except BaseException:
@@ -220,6 +293,10 @@ def main():
         (output / "FAILED").write_text("See train.log\n")
         raise
     finally:
+        if stop is not None:
+            stop.restore()
+        if evaluation_runner is not None:
+            evaluation_runner.close_env()
         if runner is not None:
             runner.close_env()
 
