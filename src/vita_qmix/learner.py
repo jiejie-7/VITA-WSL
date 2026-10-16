@@ -59,6 +59,9 @@ class VITALearner(NQLearner):
             return self._train(batch, t_env, episode_num, per_weight)
         finally:
             self.mac.transport_cache = self.target_mac.transport_cache = None
+            self.mac.teacher_agent = self.mac.teacher_states = None
+            self.mac.teacher_backgrounds = None
+            self.target_mac.learning = False
 
     def _train(self, batch, t_env, episode_num, per_weight=None):
         self.t_env = int(t_env)
@@ -74,15 +77,33 @@ class VITALearner(NQLearner):
         attack_kind = ("clean" if self.args.attack_scenario == "clean" and
                        self.args.clean_transport_shortcut else "seen_random_joint")
         self.mac.attack_kind = attack_kind
+        target = None
+        if self.args.decision_quality and coefficients["trust"] > 0 and coefficients["comm"] > 0:
+            with torch.no_grad():
+                self.target_mac.agent.eval()
+                self.target_mac.t_env, self.target_mac.supervise = t_env, False
+                self.target_mac.attack_kind, self.target_mac.learning = attack_kind, True
+                self.target_mac.init_hidden(batch.batch_size)
+                outputs, states, backgrounds = [], [], []
+                for t in range(batch.max_seq_length):
+                    outputs.append(self.target_mac.forward(batch, t))
+                    states.append(self.target_mac.hidden_states.detach().clone())
+                    backgrounds.append({key: self.target_mac.last_debug[key].detach().clone()
+                                        for key in ('candidate', 'candidate_mask', 'soft_gate', 'attention_trust')})
+                target = torch.stack(outputs, 1)
+                self.mac.teacher_agent, self.mac.teacher_states = self.target_mac.agent, states
+                self.mac.teacher_backgrounds = backgrounds
         self.mac.init_hidden(batch.batch_size)
         live = torch.stack([self.mac.forward(batch, t) for t in range(batch.max_seq_length)], 1)
         chosen = live[:, :-1].gather(3, actions).squeeze(3)
         with torch.no_grad():
-            self.target_mac.agent.eval()
-            self.target_mac.t_env, self.target_mac.supervise = t_env, False
-            self.target_mac.attack_kind = attack_kind
-            self.target_mac.init_hidden(batch.batch_size)
-            target = torch.stack([self.target_mac.forward(batch, t) for t in range(batch.max_seq_length)], 1)
+            if target is None:
+                self.target_mac.agent.eval()
+                self.target_mac.t_env, self.target_mac.supervise = t_env, False
+                self.target_mac.learning = self.args.source_recovery
+                self.target_mac.attack_kind = attack_kind
+                self.target_mac.init_hidden(batch.batch_size)
+                target = torch.stack([self.target_mac.forward(batch, t) for t in range(batch.max_seq_length)], 1)
             maxima = live.detach().masked_fill(avail == 0, -9999999).argmax(3, keepdim=True)
             target_max = self.target_mixer(target.gather(3, maxima).squeeze(3), batch["state"])
             if self.args.q_lambda:
@@ -100,6 +121,15 @@ class VITALearner(NQLearner):
         total.backward()
         grad_norm = torch.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip, error_if_nonfinite=True)
         self.optimiser.step()
+        quality_rows = [row for row in self.mac.auxiliary if 'decision_sum' in row]
+        quality_stats = {}
+        if quality_rows:
+            count = sum(row['decision_count'] for row in quality_rows).clamp_min(1.)
+            quality_stats['loss_decision'] = float((sum(row['decision_sum'] for row in quality_rows) / count).detach())
+            samples = sum(row.get('quality_sample_count', count.new_zeros(())) for row in quality_rows)
+            gain = sum(row.get('quality_gain_sum', count.new_zeros(())) for row in quality_rows)
+            quality_stats.update(decision_samples=float(samples),
+                                 teacher_quality_gain=float(gain / samples.clamp_min(1.)))
         self.updates += 1
         if (episode_num - self.last_target_update_episode) / self.args.target_update_interval >= 1:
             self._update_targets()
@@ -110,7 +140,8 @@ class VITALearner(NQLearner):
         self.mac.last_debug = None
         self.mac.hidden_states = self.mac.hidden_states.detach()
         return dict(loss=float(total.detach()), loss_td=float(td_loss.detach()),
-                    loss_auxiliary=float(auxiliary.detach()), grad_norm=float(grad_norm), **coefficients)
+                    loss_auxiliary=float(auxiliary.detach()), grad_norm=float(grad_norm),
+                    **coefficients, **quality_stats)
 
     def save_models(self, path):
         path = Path(path)

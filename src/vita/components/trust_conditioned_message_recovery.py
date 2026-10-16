@@ -209,6 +209,9 @@ class TrustConditionedMessageRecovery(nn.Module):
         drop_targets: torch.Tensor | None = None,
         training: bool = False,
         collect_diagnostics: bool = True,
+        prediction: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        repair_support: torch.Tensor | None = None,
+        separated_routing: bool = False,
     ) -> Dict[str, torch.Tensor]:
         sender_mask = torch.nan_to_num(sender_mask.float(), nan=0.0).clamp(0.0, 1.0)
         received_mask = torch.nan_to_num(received_mask.float(), nan=0.0).clamp(0.0, 1.0) * sender_mask
@@ -290,44 +293,43 @@ class TrustConditionedMessageRecovery(nn.Module):
                 "recovered_drop_ratio": zero,
             }
 
-        # Consensus excludes the target edge and only uses currently clean-looking messages.
-        consensus_weight = (
-            (1.0 - node_prob.detach())
-            * (1.0 - edge_prob.detach())
-            * received_mask
-        )
-        weighted_messages = consensus_weight * received_messages
-        total_message = weighted_messages.sum(dim=1, keepdim=True)
-        total_weight = consensus_weight.sum(dim=1, keepdim=True)
-        other_message = total_message - weighted_messages
-        other_weight = total_weight - consensus_weight
-        consensus = other_message / other_weight.clamp_min(1e-6)
+        if prediction is None:
+            # Consensus excludes the target edge and only uses currently clean-looking messages.
+            consensus_weight = (
+                (1.0 - node_prob.detach())
+                * (1.0 - edge_prob.detach())
+                * received_mask
+            )
+            weighted_messages = consensus_weight * received_messages
+            total_message = weighted_messages.sum(dim=1, keepdim=True)
+            total_weight = consensus_weight.sum(dim=1, keepdim=True)
+            other_message = total_message - weighted_messages
+            other_weight = total_weight - consensus_weight
+            consensus = other_message / other_weight.clamp_min(1e-6)
 
-        context_message = self.context_proj(receiver_context).unsqueeze(1).expand_as(received_messages)
-        has_consensus = (other_weight > 1e-6).to(received_messages.dtype)
-        recovery_base = has_consensus * consensus + (1.0 - has_consensus) * context_message
+            context_message = self.context_proj(receiver_context).unsqueeze(1).expand_as(received_messages)
+            has_consensus = (other_weight > 1e-6).to(received_messages.dtype)
+            recovery_base = has_consensus * consensus + (1.0 - has_consensus) * context_message
 
-        recovery_input = torch.cat(
-            [
-                received_messages,
-                consensus,
-                context_message,
-                node_prob.detach(),
-                edge_issue.detach(),
-                received_mask,
-            ],
-            dim=-1,
-        )
-        recovery_hidden = self.recovery_net(recovery_input)
-        learned_repaired_messages = recovery_base + self.message_head(recovery_hidden)
-        repair_confidence = torch.sigmoid(self.confidence_head(recovery_hidden)).clamp(1e-5, 1.0 - 1e-5)
-        if self.raw_quality_head is None:
-            raw_quality_score = (1.0 - edge_prob.detach()).clamp(1e-5, 1.0 - 1e-5)
+            recovery_input = torch.cat(
+                [received_messages, consensus, context_message,
+                 node_prob.detach(), edge_issue.detach(), received_mask], dim=-1)
+            recovery_hidden = self.recovery_net(recovery_input)
+            learned_repaired_messages = recovery_base + self.message_head(recovery_hidden)
+            repair_confidence = torch.sigmoid(self.confidence_head(recovery_hidden)).clamp(1e-5, 1.0 - 1e-5)
+            if self.raw_quality_head is None:
+                raw_quality_score = (1.0 - edge_prob.detach()).clamp(1e-5, 1.0 - 1e-5)
+            else:
+                raw_quality_score = torch.sigmoid(
+                    self.raw_quality_head(recovery_hidden)
+                ).clamp(1e-5, 1.0 - 1e-5)
         else:
-            raw_quality_score = torch.sigmoid(
-                self.raw_quality_head(recovery_hidden)
-            ).clamp(1e-5, 1.0 - 1e-5)
+            learned_repaired_messages, repair_confidence, raw_quality_score = prediction
         raw_quality_pred = (received_mask * raw_quality_score).clamp(0.0, 1.0)
+        effective_repair_quality = repair_confidence
+        if separated_routing and repair_support is not None:
+            # Support is a readiness feature, not a calibrated success probability.
+            effective_repair_quality = repair_confidence * (repair_support > 1e-6).to(sender_mask.dtype)
 
         oracle_scope_mask = None
         oracle_quality_choice = False
@@ -489,7 +491,25 @@ class TrustConditionedMessageRecovery(nn.Module):
             repair_alpha = strength * oracle_scope_mask
             # Scoped Oracle is a diagnostic upper bound with perfect trigger confidence.
             repair_confidence = oracle_scope_mask.clamp(0.0, 1.0)
-        if not oracle_quality_choice:
+        if repair_support is not None and not oracle_quality_choice:
+            repair_alpha = repair_alpha * repair_support
+        if separated_routing:
+            if self.mode != "learned" or not self.damage_aware:
+                raise ValueError('Separated routing supports damage-aware learned recovery only')
+            available_support = torch.ones_like(sender_mask) if repair_support is None else repair_support
+            can_repair = ((available_support > 1e-6) & (sender_mask > .5)).to(sender_mask.dtype)
+            preference = torch.sigmoid((effective_repair_quality - raw_quality_pred - self.selection_margin)
+                                      / self.selection_temperature)
+            # Alpha changes observed content. Missing content is not a zero/repair mixture.
+            repair_alpha = strength * (1 - node_prob.detach()) * edge_issue.detach() * preference * can_repair
+            observed_candidate = (1 - repair_alpha) * received_messages + repair_alpha * repaired_messages
+            candidate_messages = received_mask * observed_candidate + (1 - received_mask) * repaired_messages
+            candidate_mask = sender_mask * torch.maximum(received_mask, can_repair * float(strength > 0))
+            edge_usability = received_mask * ((1 - repair_alpha) * raw_quality_pred +
+                                              repair_alpha * effective_repair_quality)
+            edge_usability += (1 - received_mask) * effective_repair_quality
+            gate_target = ((1 - node_prob.detach()) * edge_usability.detach()).clamp(0, 1)
+        elif not oracle_quality_choice:
             candidate_messages = (
                 (1.0 - repair_alpha) * received_messages + repair_alpha * repaired_messages
             )
@@ -543,6 +563,9 @@ class TrustConditionedMessageRecovery(nn.Module):
                     (1.0 - repair_alpha.detach()) * raw_quality_target
                     + repair_alpha.detach() * recovery_quality_target
                 )
+                if separated_routing:
+                    selected_quality_target = (received_mask * selected_quality_target +
+                                               (1 - received_mask) * recovery_quality_target)
                 gate_target = (
                     safe_sender_mask * selected_quality_target
                 ).clamp(0.0, 1.0)
@@ -599,6 +622,8 @@ class TrustConditionedMessageRecovery(nn.Module):
             "recovery_quality_target": recovery_quality_target.detach(),
             "raw_quality_target": raw_quality_target.detach(),
             "raw_quality_pred": raw_quality_pred,
+            "raw_quality_score": raw_quality_score,
+            "effective_repair_quality": effective_repair_quality,
             "recovery_per_edge_error": diagnostics["recovery_error"],
             "corrupted_recovery_per_edge_error": diagnostics["corrupted_error"],
             "recovery_cosine_similarity_per_edge": diagnostics["cosine_similarity"],

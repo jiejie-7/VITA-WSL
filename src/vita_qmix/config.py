@@ -47,6 +47,13 @@ def load_config(method, map_name, overrides=None):
                   comm_backbone="legacy",
                   activation_checkpoint=True, clean_transport_shortcut=True,
                   cache_transport_directions=True, activation_checkpoint_stride=1,
+                  source_recovery=False, decision_quality=False, residual_trust=False,
+                  recovery_interface="legacy", source_reference_revision=1,
+                  key_risk_policy="none",
+                  module_ablation="none",
+                  history_rate=0.1, history_max_age=50.0,
+                  decision_sample_stride=8, decision_kv_weight=0.05,
+                  decision_margin_weight=0.05, decision_quality_weight=0.05,
                   save_model=True, evaluate=False, checkpoint_path="",
                   pymarl2_sha=PYMARL_SHA, vita_source_sha=VITA_SHA)
     # Map overlays also encode the pinned recipes' documented map-specific knobs.
@@ -70,6 +77,63 @@ def load_config(method, map_name, overrides=None):
             raise ValueError("Native attention requires the pinned att_rnn recipe")
     elif config["comm_fusion"] == "native_concat":
         raise ValueError("native_concat is only valid with the native_qmix_att backbone")
+    for key in ("source_recovery", "decision_quality", "residual_trust"):
+        if not isinstance(config[key], bool):
+            raise ValueError(f"{key} must be boolean")
+    if config["recovery_interface"] not in {"legacy", "separated_v1"}:
+        raise ValueError("Unknown recovery_interface")
+    if config["key_risk_policy"] not in {"none", "node_odds_cap"}:
+        raise ValueError("Unknown key_risk_policy")
+    if config["module_ablation"] not in {"none", "wo_trust", "wo_recovery"}:
+        raise ValueError("Unknown module_ablation")
+    if config["module_ablation"] != "none":
+        if config["comm_backbone"] != "native_qmix_att" or config["recovery_interface"] != "separated_v1":
+            raise ValueError("Whole-module ablations require the native separated interface")
+        if config["source_recovery"] or config["decision_quality"] or config["residual_trust"]:
+            raise ValueError("Whole-module ablations do not combine other recovery revisions")
+        if config["module_ablation"] == "wo_trust" and config["key_risk_policy"] != "none":
+            raise ValueError("Removing Trust also removes the risk-dependent Key cap")
+    if config["key_risk_policy"] != "none":
+        if config["recovery_interface"] != "separated_v1":
+            raise ValueError("The Key risk cap requires the separated recovery interface")
+        if config["source_recovery"] or config["decision_quality"] or config["residual_trust"]:
+            raise ValueError("This single-variable Key trial does not combine other recovery revisions")
+        if config["reference"]["vita_disable_trust"]:
+            raise ValueError("The Key risk cap requires predicted sender risk")
+    if type(config["source_reference_revision"]) is not int or config["source_reference_revision"] not in {1, 2}:
+        raise ValueError("source_reference_revision must be 1 or 2")
+    if config["recovery_interface"] != "legacy" and config["comm_backbone"] != "native_qmix_att":
+        raise ValueError("The separated recovery interface requires native_qmix_att")
+    if config["recovery_interface"] != "legacy":
+        if not config["communication"]:
+            raise ValueError("The separated recovery interface requires communication")
+        if (not config["reference"]["vita_enable_message_recovery"] or
+                not config["reference"]["vita_enable_damage_aware_recovery"]):
+            raise ValueError("The separated recovery interface requires damage-aware message recovery")
+    if config["source_reference_revision"] == 2 and not config["source_recovery"]:
+        raise ValueError("Reference revision 2 requires source_recovery")
+    if config["decision_quality"] and config["recovery_interface"] != "separated_v1":
+        raise ValueError("Decision quality requires the reviewed separated recovery interface")
+    if config["decision_quality"] and config["comm_schedule"] != "immediate":
+        raise ValueError("The reviewed decision teacher requires immediate communication")
+    if config["source_recovery"]:
+        if config["comm_backbone"] != "native_qmix_att":
+            raise ValueError("source_recovery requires the native_qmix_att backbone")
+        if not config["reference"]["vita_enable_message_recovery"]:
+            raise ValueError("source_recovery requires message recovery")
+        if not config["reference"]["vita_enable_damage_aware_recovery"]:
+            raise ValueError("source_recovery requires damage-aware candidate selection")
+    elif config["residual_trust"]:
+        raise ValueError("residual_trust requires source_recovery")
+    import math
+    if (not math.isfinite(config["history_rate"]) or not math.isfinite(config["history_max_age"]) or
+            not 0 < config["history_rate"] <= 1 or config["history_max_age"] <= 0):
+        raise ValueError("Invalid source history rate/maximum age")
+    if (type(config["decision_sample_stride"]) is not int or config["decision_sample_stride"] < 1):
+        raise ValueError("decision_sample_stride must be a positive integer")
+    for key in ("decision_kv_weight", "decision_margin_weight", "decision_quality_weight"):
+        if not math.isfinite(config[key]) or config[key] < 0:
+            raise ValueError(f"{key} must be finite and non-negative")
     if (not isinstance(config["activation_checkpoint_stride"], int) or
             isinstance(config["activation_checkpoint_stride"], bool) or
             config["activation_checkpoint_stride"] < 1):

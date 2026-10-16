@@ -9,6 +9,7 @@ from .agent import VITAQAgent
 from .native_attention import NativeAttentionVITAQAgent
 from .config import schedule, vita_config
 from .events import directions
+from .source_recovery import SourceHistory
 
 
 class VITAMAC(NMAC):
@@ -27,12 +28,22 @@ class VITAMAC(NMAC):
         self.last_debug = None
         self.last_pgd = None
         self.transport_cache = None
+        self.source_history = None
+        self.teacher_agent = None
+        self.teacher_states = None
+        self.teacher_backgrounds = None
 
     def init_hidden(self, batch_size):
         super().init_hidden(batch_size)
         self.reputation = self.agent.init_hidden().new_full(
             (batch_size, self.n_agents, self.n_agents, 1), self.agent.cfg.reputation_initial_attack_prob)
+        if self.args.module_ablation == 'wo_trust':
+            self.reputation.zero_()
         self.auxiliary = []
+        if self.args.source_recovery:
+            self.source_history = SourceHistory(self.hidden_states, batch_size, self.n_agents,
+                                                self.agent.message_dim, self.args.history_rate,
+                                                self.args.history_max_age)
 
     def select_actions(self, ep_batch, t_ep, t_env, bs=slice(None), test_mode=False):
         self.t_env = t_env
@@ -56,7 +67,16 @@ class VITAMAC(NMAC):
         p = self.args.reference
         predicted = self.reputation * p["vita_reputation_stay_attacked_prob"] + (
             1 - self.reputation) * p["vita_reputation_attack_onset_prob"]
+        if self.args.module_ablation == 'wo_trust':
+            predicted = torch.zeros_like(self.reputation)
         prior = predicted.gather(2, data["neighbor_ids"][..., None])
+        if self.source_history is not None:
+            active = None if self.learning else getattr(self, 'action_active_mask', None)
+            if active is not None and active.shape[0] != batch.batch_size:
+                active = None
+            self.source_history.prepare(reset, data['alive'], data['valid'], active)
+            data['source_history'] = self.source_history.gather(data['neighbor_ids'])
+            data['source_active'] = active
         return inputs, data, predicted, prior
 
     def _pgd(self, inputs, hidden, obs, data, prior, schedules):
@@ -116,13 +136,25 @@ class VITAMAC(NMAC):
             transition = ep_batch["filled"][:, t + 1].float()
             data = dict(data, loss_valid=data["valid"] * transition)
         checkpoint_step = (self.learning and self.args.activation_checkpoint and
-                           t % self.args.activation_checkpoint_stride == 0)
-        call = checkpoint if checkpoint_step else lambda fn, *a, **kw: fn(*a)
+                           torch.is_grad_enabled() and t % self.args.activation_checkpoint_stride == 0)
+        call = checkpoint if checkpoint_step else lambda fn, *a, **kw: fn(
+            *a, **{key: value for key, value in kw.items() if key not in ('use_reentrant', 'preserve_rng_state')})
+        kwargs = {}
+        if self.args.decision_quality and supervise:
+            if self.teacher_states is None or self.teacher_agent is None:
+                raise ValueError('Missing target teacher replay states')
+            if self.teacher_backgrounds is None:
+                raise ValueError('Missing actual defended target-teacher backgrounds')
+            kwargs['teacher'] = (self.teacher_agent, self.teacher_states[t], self._avail, t,
+                                 self.teacher_backgrounds[t])
         q, hh, debug, aux = call(self.agent, inputs, self.hidden_states, obs, data, prior, schedules,
-                                supervise, self.attack_kind, override, use_reentrant=False, preserve_rng_state=True)
+                                supervise, self.attack_kind, override, use_reentrant=False,
+                                preserve_rng_state=True, **kwargs)
         valid = ep_batch["filled"][:, t].bool().reshape(-1, 1, 1)
         self.hidden_states = torch.where(valid, hh, self.hidden_states)
-        if debug is not None:
+        if self.args.module_ablation == 'wo_trust':
+            self.reputation = torch.zeros_like(self.reputation)
+        elif debug is not None:
             received = debug["received_mask"] > 0.5
             previous_neighbors = predicted.gather(2, data["neighbor_ids"][..., None])
             update = torch.where(received, debug["posterior"].detach(), previous_neighbors)
@@ -131,6 +163,9 @@ class VITAMAC(NMAC):
         elif self.args.communication:
             self.reputation = torch.where(valid[..., None], predicted, self.reputation).detach()
         self.last_debug = debug
+        if self.source_history is not None and debug is not None:
+            self.source_history.update(data['neighbor_ids'], debug['received'], debug['received_mask'],
+                                       debug['posterior'], debug['edge_prob'], data['valid'], data['source_active'])
         if aux is not None:
             self.auxiliary.append(aux)
         return q
