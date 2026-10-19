@@ -166,7 +166,7 @@ def provenance(args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--method", choices=("vita_qmix", "qmix", "qmix_att"), default="vita_qmix")
-    parser.add_argument("--map", choices=("MMM2", "1o_2r_vs_4r", "6h_vs_8z"), required=True)
+    parser.add_argument("--map", choices=("MMM2", "1o_2r_vs_4r", "1o_10b_vs_1r", "6h_vs_8z"), required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--overrides", default="{}", help="JSON overrides, persisted verbatim in effective_config.json")
     options = parser.parse_args()

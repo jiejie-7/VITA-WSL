@@ -28,7 +28,7 @@ def merge(base, override):
 def load_config(method, map_name, overrides=None):
     if method not in {"vita_qmix", "qmix", "qmix_att"}:
         raise ValueError(method)
-    if map_name not in {"MMM2", "1o_2r_vs_4r", "6h_vs_8z"}:
+    if map_name not in {"MMM2", "1o_2r_vs_4r", "1o_10b_vs_1r", "6h_vs_8z"}:
         raise ValueError(map_name)
     backbone = (overrides or {}).get("comm_backbone", "legacy")
     recipe = "qmix_att" if method == "qmix_att" or backbone == "native_qmix_att" else "qmix"
@@ -51,6 +51,7 @@ def load_config(method, map_name, overrides=None):
                   recovery_interface="legacy", source_reference_revision=1,
                   key_risk_policy="none",
                   module_ablation="none",
+                  recovery_sender_conditioning=False, auxiliary_gradient_route="joint",
                   history_rate=0.1, history_max_age=50.0,
                   decision_sample_stride=8, decision_kv_weight=0.05,
                   decision_margin_weight=0.05, decision_quality_weight=0.05,
@@ -77,9 +78,20 @@ def load_config(method, map_name, overrides=None):
             raise ValueError("Native attention requires the pinned att_rnn recipe")
     elif config["comm_fusion"] == "native_concat":
         raise ValueError("native_concat is only valid with the native_qmix_att backbone")
-    for key in ("source_recovery", "decision_quality", "residual_trust"):
+    for key in ("source_recovery", "decision_quality", "residual_trust", "recovery_sender_conditioning"):
         if not isinstance(config[key], bool):
             raise ValueError(f"{key} must be boolean")
+    if config["auxiliary_gradient_route"] not in {"joint", "full_vita_auxiliary_q_gradient_isolation_v1"}:
+        raise ValueError("Unknown auxiliary_gradient_route")
+    if config["auxiliary_gradient_route"] != "joint" and config["comm_backbone"] != "native_qmix_att":
+        raise ValueError("Auxiliary Q-gradient isolation requires native_qmix_att")
+    if config["recovery_sender_conditioning"]:
+        if config["comm_backbone"] != "native_qmix_att" or config["recovery_interface"] != "separated_v1":
+            raise ValueError("Sender-conditioned recovery requires the native separated interface")
+        if config["source_recovery"] or config["decision_quality"] or config["residual_trust"]:
+            raise ValueError("This sender-conditioning trial does not combine other recovery revisions")
+        if not config["communication"] or not config["reference"]["vita_enable_message_recovery"]:
+            raise ValueError("Sender conditioning requires message recovery")
     if config["recovery_interface"] not in {"legacy", "separated_v1"}:
         raise ValueError("Unknown recovery_interface")
     if config["key_risk_policy"] not in {"none", "node_odds_cap"}:

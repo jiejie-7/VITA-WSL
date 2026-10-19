@@ -38,6 +38,7 @@ class TrustConditionedMessageRecovery(nn.Module):
         damage_aware: bool = False,
         selection_margin: float = 0.05,
         selection_temperature: float = 0.1,
+        sender_identity_dim: int = 0,
     ) -> None:
         super().__init__()
         self.enable = bool(enable)
@@ -48,6 +49,9 @@ class TrustConditionedMessageRecovery(nn.Module):
         self.damage_aware = bool(damage_aware)
         self.selection_margin = float(max(0.0, selection_margin))
         self.selection_temperature = float(max(1e-4, selection_temperature))
+        if type(sender_identity_dim) is not int or sender_identity_dim < 0:
+            raise ValueError("sender_identity_dim must be a non-negative integer")
+        self.sender_identity_dim = sender_identity_dim
 
         hidden_dim = max(int(message_dim), 64)
         self.context_proj = nn.Linear(context_dim, message_dim)
@@ -72,6 +76,16 @@ class TrustConditionedMessageRecovery(nn.Module):
         if self.raw_quality_head is not None:
             nn.init.zeros_(self.raw_quality_head.weight)
             nn.init.constant_(self.raw_quality_head.bias, 1.5)
+        if sender_identity_dim:
+            original = self.recovery_net[0]
+            # Preserve all existing weights and RNG; learn only the added conditioning columns.
+            with torch.random.fork_rng(devices=[]):
+                conditioned = nn.Linear(original.in_features + sender_identity_dim, hidden_dim)
+            with torch.no_grad():
+                conditioned.weight[:, :original.in_features].copy_(original.weight)
+                conditioned.weight[:, original.in_features:].zero_()
+                conditioned.bias.copy_(original.bias)
+            self.recovery_net[0] = conditioned
 
     @classmethod
     def _validate_mode(cls, mode: str) -> str:
@@ -212,7 +226,15 @@ class TrustConditionedMessageRecovery(nn.Module):
         prediction: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
         repair_support: torch.Tensor | None = None,
         separated_routing: bool = False,
+        sender_identity: torch.Tensor | None = None,
     ) -> Dict[str, torch.Tensor]:
+        if getattr(self, "sender_identity_dim", 0):
+            expected = (*received_messages.shape[:-1], self.sender_identity_dim)
+            if sender_identity is None or tuple(sender_identity.shape) != expected:
+                raise ValueError(f"Sender-conditioned recovery requires identity shape {expected}")
+            if prediction is not None:
+                raise ValueError("Sender conditioning cannot be bypassed by an external prediction")
+            sender_identity = sender_identity.detach().to(received_messages)
         sender_mask = torch.nan_to_num(sender_mask.float(), nan=0.0).clamp(0.0, 1.0)
         received_mask = torch.nan_to_num(received_mask.float(), nan=0.0).clamp(0.0, 1.0) * sender_mask
         node_prob = torch.nan_to_num(node_attack_prob.float(), nan=1.0).clamp(0.0, 1.0)
@@ -314,6 +336,8 @@ class TrustConditionedMessageRecovery(nn.Module):
             recovery_input = torch.cat(
                 [received_messages, consensus, context_message,
                  node_prob.detach(), edge_issue.detach(), received_mask], dim=-1)
+            if self.sender_identity_dim:
+                recovery_input = torch.cat((recovery_input, sender_identity), dim=-1)
             recovery_hidden = self.recovery_net(recovery_input)
             learned_repaired_messages = recovery_base + self.message_head(recovery_hidden)
             repair_confidence = torch.sigmoid(self.confidence_head(recovery_hidden)).clamp(1e-5, 1.0 - 1e-5)

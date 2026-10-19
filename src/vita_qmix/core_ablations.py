@@ -37,7 +37,7 @@ def apply_module_ablation(defense):
 
 
 def recovery_only_forward(defense, context, received, sender_mask, received_mask,
-                          gate_strength, labels, loss_valid):
+                          gate_strength, labels, loss_valid, sender_identity=None):
     zeros = torch.zeros_like(sender_mask)
     if received.shape[1] == 0 or (gate_strength == 0 and labels is None):
         debug = dict(posterior=zeros, edge_prob=zeros, soft_gate=received_mask,
@@ -58,7 +58,7 @@ def recovery_only_forward(defense, context, received, sender_mask, received_mask
         node_attack_targets=None if labels is None else labels['node'],
         edge_attack_targets=None if labels is None else labels['edge'],
         drop_targets=None if labels is None else labels['drop'],
-        training=supervised, collect_diagnostics=supervised)
+        training=supervised, collect_diagnostics=supervised, sender_identity=sender_identity)
     candidate, mask = recovery['candidate_messages'], recovery['candidate_mask']
     usability = recovery['edge_usability']
     gate = ((1 - gate_strength) * received_mask + gate_strength * usability).clamp(0, 1)

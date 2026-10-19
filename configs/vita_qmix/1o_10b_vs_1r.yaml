@@ -1,0 +1,8 @@
+# Keep the pinned QMIX-att learner recipe; expose every live peer on this map.
+env_args:
+  map_name: 1o_10b_vs_1r
+  game_version: "4.10"
+  difficulty: "7"
+topology: local
+comm_sight_range: 999.0
+max_neighbors: 10

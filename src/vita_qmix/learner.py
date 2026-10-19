@@ -8,6 +8,7 @@ from learners.nq_learner import NQLearner
 
 from .config import schedule
 from .events import replay_transport_cache
+from .gradient_routing import backward_separated
 
 
 def full_episode_targets(rewards, terminated, mask, target_max, args, target_taken=None):
@@ -118,7 +119,10 @@ class VITALearner(NQLearner):
         if not torch.isfinite(total):
             raise FloatingPointError("Non-finite TD/auxiliary loss")
         self.optimiser.zero_grad(set_to_none=True)
-        total.backward()
+        if getattr(self.args, "auxiliary_gradient_route", "joint") == "joint":
+            total.backward()
+        else:
+            backward_separated(td_loss, auxiliary, coefficients["trust"], self.mac.agent)
         grad_norm = torch.nn.utils.clip_grad_norm_(self.params, self.args.grad_norm_clip, error_if_nonfinite=True)
         self.optimiser.step()
         quality_rows = [row for row in self.mac.auxiliary if 'decision_sum' in row]

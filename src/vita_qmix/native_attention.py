@@ -49,7 +49,9 @@ class NativeMessageDefense(nn.Module):
             confidence_temperature=cfg.message_recovery_confidence_temperature,
             damage_aware=cfg.enable_damage_aware_recovery,
             selection_margin=cfg.message_recovery_selection_margin,
-            selection_temperature=cfg.message_recovery_selection_temperature)
+            selection_temperature=cfg.message_recovery_selection_temperature,
+            sender_identity_dim=(self.options.n_agents if self.options is not None and
+                                 getattr(self.options, 'recovery_sender_conditioning', False) else 0))
         self.receiver_threshold_router = ReceiverThresholdRouter(
             h, enable=cfg.enable_receiver_threshold, min_threshold=cfg.receiver_threshold_min,
             max_threshold=cfg.receiver_threshold_max, temperature=cfg.receiver_threshold_temperature,
@@ -63,11 +65,12 @@ class NativeMessageDefense(nn.Module):
         apply_module_ablation(self)
 
     def forward(self, context, received, sender_mask, received_mask, prior, gate_strength,
-                labels=None, loss_valid=None, source=None, projections=None, decision_sample=False):
+                labels=None, loss_valid=None, source=None, projections=None, decision_sample=False,
+                sender_identity=None):
         self.trust_strength = float(gate_strength)
         if self.module_ablation == 'wo_trust':
             return recovery_only_forward(self, context, received, sender_mask, received_mask,
-                                         gate_strength, labels, loss_valid)
+                                         gate_strength, labels, loss_valid, sender_identity=sender_identity)
         if received.shape[1] == 0:
             debug = dict(posterior=prior, edge_prob=torch.zeros_like(prior),
                          soft_gate=received_mask, recovery_alpha=torch.zeros_like(received_mask),
@@ -127,7 +130,8 @@ class NativeMessageDefense(nn.Module):
             edge_attack_targets=None if labels is None else labels['edge'],
             drop_targets=None if labels is None else labels['drop'],
             training=supervised, collect_diagnostics=supervised,
-            prediction=prediction, repair_support=support, separated_routing=separated)
+            prediction=prediction, repair_support=support, separated_routing=separated,
+            sender_identity=sender_identity)
         candidate, candidate_mask = recovery['candidate_messages'], recovery['candidate_mask']
         usability = recovery['edge_usability']
         threshold = self.receiver_threshold_router(
@@ -262,6 +266,12 @@ class NativeAttentionVITAQAgent(nn.Module):
                           active_modules=dict(trust=self.args.module_ablation != 'wo_trust',
                                               recovery=self.args.module_ablation != 'wo_recovery',
                                               key_cap=self.args.key_risk_policy != 'none'))
+        if getattr(self.args, 'auxiliary_gradient_route', 'joint') != 'joint':
+            result.update(auxiliary_gradient_route=self.args.auxiliary_gradient_route,
+                          full_vita_defense=self.args.module_ablation == 'none')
+        if getattr(self.args, 'recovery_sender_conditioning', False):
+            result.update(version=7, recovery_sender_conditioning='receiver_known_sender_onehot_v1',
+                          sender_identity_dim=self.args.n_agents)
         return result
 
     def decision_supervision(self, local, target_hidden, received, repaired, valid, observed,
@@ -412,12 +422,18 @@ class NativeAttentionVITAQAgent(nn.Module):
             supervision = {key: flatten(value) for key, value in labels.items()} if supervise else None
             loss_valid = data.get('loss_valid', data['valid']).reshape(b, 1, 1, 1)
             loss_valid = loss_valid.expand(b, n, 1, 1).reshape(b * n, 1, 1)
+            sender_identity = None
+            if getattr(self.args, 'recovery_sender_conditioning', False):
+                # Transport sender indices are local routing metadata, not attack labels.
+                sender_identity = F.one_hot(data['neighbor_ids'], num_classes=n).to(inputs.dtype)
+                sender_identity = sender_identity.reshape(b * n, k, n)
             candidate, mask, reliability, gate, debug, aux = self.communication(
                 context, flatten(received), flatten(valid), flatten(received_mask), flatten(prior),
                 schedules['gate'], supervision, loss_valid,
                 source=({key: flatten(value) for key, value in data['source_history'].items()}
                         if self.args.source_recovery else None),
                 projections=(core.att.tokeys, core.att.tovalues),
+                sender_identity=sender_identity,
                 decision_sample=(supervise and self.args.decision_quality and teacher is not None and
                                  teacher[3] % self.args.decision_sample_stride == 0))
             if supervise and self.args.decision_quality and aux is not None:
